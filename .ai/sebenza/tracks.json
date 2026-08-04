@@ -1,0 +1,10 @@
+{
+  "$schema": "sebenza-tracks-v1",
+  "version": "1.0",
+  "project": {
+    "name": "Hermes AgentGateway Model Provider",
+    "path": "/home/kevinbayes/git/oss/worktrees/hermes-initial-oauth-provider",
+    "registered_at": "2026-08-04T22:49:32Z"
+  },
+  "tracks": []
+}
