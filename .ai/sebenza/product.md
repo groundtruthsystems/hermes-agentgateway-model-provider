@@ -36,8 +36,10 @@ key — is precisely what such gateways exist to prevent.
 
 1. **Client-credentials token exchange** — POST `grant_type=client_credentials` with a configured
    client ID and secret to a configurable IdP token endpoint; parse `access_token` and `expires_in`.
-2. **Transparent token lifecycle** — cache the token in memory, refresh proactively before expiry
-   with a safety margin, and recover from a mid-session `401` by re-authenticating and retrying once.
+2. **Transparent token lifecycle** — cache the token in memory and refresh proactively before expiry
+   with a configurable safety margin, so an expiry-driven `401` cannot occur in practice. A `401` that
+   does occur produces a precise, actionable error distinguishing clock skew, revocation, and
+   misconfiguration.
 3. **Bearer injection on every inference call** — present the current token as
    `Authorization: Bearer <token>` on requests to the OpenAI-compliant endpoint.
 4. **Conformance to the Hermes plugin contract** — subclass `ProviderProfile`, register via
@@ -50,6 +52,12 @@ key — is precisely what such gateways exist to prevent.
 
 ## Non-goals (v1)
 
+- **`401` invalidate-and-retry** — deferred, on a design finding rather than a preference. The documented
+  injection seam (`build_api_kwargs_extras`) is called while *building* a request and never observes the
+  response, and no `ProviderProfile` hook is response-aware. Gaining response visibility would mean
+  depending on Hermes Agent internals. v1 therefore *prevents* expiry-driven `401`s via a refresh buffer
+  instead of recovering from them; the fix is being pursued upstream as a request for a response-aware
+  auth hook.
 - **OAuth `scope` and `audience` parameters** — deferred. Expected to be the first follow-up, as most
   production IdPs require at least one.
 - **mTLS / private-key-JWT client authentication** — client secret only.

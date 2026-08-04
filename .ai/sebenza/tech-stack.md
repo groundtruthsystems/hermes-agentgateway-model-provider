@@ -81,16 +81,33 @@ be stale.
 8. **Drop `x-org`.** Ground Truth Systems-specific tenant routing. Generalize to configurable extra
    headers, or omit.
 
-## Open technical question for the design stage
+## Injection seam — RESOLVED (2026-08-04)
 
-Hermes Agent constructs the OpenAI client itself, so we cannot simply pass `http_client=`. Two
-candidate injection points, to be settled by reading upstream source:
+Settled by reading upstream source; see
+`.ai/sebenza/tracks/oauth_provider_mvp_20260804/design.md` for the full analysis.
 
-- **`build_api_kwargs_extras`** — returns `(extra_body_additions, top_level_kwargs)`. If those kwargs
-  reach `chat.completions.create()`, returning `extra_headers={"Authorization": ...}` gives per-request
-  injection entirely within the documented contract. **Preferred if it works.**
-- **A custom `http_client`** via whatever construction seam the transport layer exposes — closer to the
-  proven Agency SDK pattern, but more likely to depend on internals.
+**Chosen seam: `build_api_kwargs_extras` returning `extra_headers`.**
+`top_level_kwargs` is merged straight into `api_kwargs` (`agent/transports/chat_completions.py:672`),
+and `api_kwargs` is documented as *"Build `chat.completions.create()` kwargs"* (same file, `:356`).
+Because the hook runs during the per-request build, it stamps a freshly-read cached token on every call
+using only the public contract. The bundled Vercel `ai-gateway` provider
+(`plugins/model-providers/ai-gateway/__init__.py`) is the structural template.
+
+Two earlier claims in this document were **wrong** and are corrected here:
+
+- **`default_headers` is not an inference injection point.** It is consumed by `fetch_models` — the model
+  *catalog* request (`providers/base.py:228`).
+- **The OpenAI client is built and closed per request**
+  (`agent/chat_completion_helpers.py:592`, `:623`), so the "long-lived client freezes a stale token"
+  problem that shaped the `agency_sdk` reference does not apply to this host.
+
+**Known limitation of the chosen seam:** it never observes responses, so `401` invalidate-and-retry is
+not implementable through the documented contract. v1 prevents expiry-driven `401`s with a refresh buffer
+instead; recorded as a non-goal in `product.md`.
+
+**Newly discovered risk:** `request_overrides` from user config writes directly into `api_kwargs[k] = v`
+(`chat_completions.py:699`), so a user-configured `extra_headers` override would silently clobber the
+`Authorization` header.
 
 ## Quality gates
 
