@@ -109,40 +109,46 @@
     {
       "id": "phase-4",
       "name": "Token source",
-      "status": "backlog",
+      "status": "done",
       "blocked_reason": null,
       "tasks": [
         {
           "id": "phase-4-task-1",
           "name": "Write failing tests for the token exchange and expiry resolution",
           "description": "Cover FR-3 and FR-4 with respx stubs: a successful exchange asserting the form-encoded body carries grant_type=client_credentials; expiry from expires_in; expiry from an unverified JWT exp when expires_in is absent; and the 300s default when neither is present. Include the regression test for acceptance criterion 3 asserting an OPAQUE token with expires_in produces exactly one exchange across many calls, not one per call.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "d408814"
         },
         {
           "id": "phase-4-task-2",
           "name": "Implement the token exchange and expiry chain",
           "description": "Implement ClientCredentialsTokenSource._exchange() and _resolve_expiry() satisfying FR-3 and FR-4, with the strict expires_in then JWT exp then default ordering. No Hermes imports. Set an explicit timeout on every outbound request.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "d408814"
         },
         {
           "id": "phase-4-task-3",
           "name": "Write failing tests for caching, locking, retry and rotation",
           "description": "Cover FR-5 through FR-8: a cache hit issues no request; staleness triggers refresh at expiry minus refresh_buffer; concurrent callers from multiple threads produce exactly one exchange (acceptance criterion 5); 5xx and network errors retry with backoff up to the bound; a 4xx fails immediately without retry; and a secret rotated in the environment takes effect at the next refresh (acceptance criterion 6).",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "d408814"
         },
         {
           "id": "phase-4-task-4",
           "name": "Implement caching, double-checked locking, retry and credential re-read",
           "description": "Implement bearer_token() and _is_stale() satisfying FR-5 through FR-8: double-checked locking so at most one exchange is in flight while others wait, bounded retry with backoff on 5xx and network errors only, and re-reading credentials from the environment on each refresh. Follow the concurrency approach decided in Phase 2 task 3.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "d408814"
         },
         {
           "id": "phase-4-task-5",
           "name": "Phase verification & checkpoint",
           "description": "Per workflow.md. This is the security-critical module: verify 100% branch coverage and confirm no credential appears in any output. Then commit, attach and push the git note, and record the SHAs.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "d408814"
         }
-      ]
+      ],
+      "checkpoint_sha": "d408814"
     },
     {
       "id": "phase-5",
