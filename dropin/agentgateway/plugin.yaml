@@ -1,0 +1,9 @@
+name: agentgateway
+kind: model-provider
+version: 0.1.0
+description: >-
+  OAuth 2.0 client-credentials authentication for an OpenAI-compliant
+  agentgateway endpoint. Exchanges a client ID and secret for a short-lived
+  access token, refreshes it before expiry, and presents it as the bearer
+  credential on every chat-completions request.
+author: Ground Truth Systems
