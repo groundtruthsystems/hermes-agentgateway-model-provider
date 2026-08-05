@@ -16,6 +16,11 @@ caches it, refreshes it before expiry, and presents it as the bearer credential 
 every chat-completions request. Once configured, nobody using Hermes needs to know it
 is there.
 
+> **Setting this up for the first time?** [AGENTGATEWAY_SETUP.md](./AGENTGATEWAY_SETUP.md)
+> is a step-by-step runbook covering installation from source or the package index,
+> agentgateway-side configuration, verification, and every failure mode we hit with the
+> signature to recognise it.
+
 ## Prerequisites
 
 - **Hermes Agent** installed and working, on Python 3.11, 3.12, or 3.13.

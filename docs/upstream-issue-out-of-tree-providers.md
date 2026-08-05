@@ -1,4 +1,4 @@
-# Out-of-tree model providers are invisible to three code paths that use static tables instead of the provider registry
+# Out-of-tree model providers are second-class in four code paths that resolve providers against static tables instead of the registry
 
 **Version:** Hermes Agent v0.20.0 (git install, Python 3.11.15)
 **Context:** building an out-of-tree model provider plugin that authenticates with the
@@ -6,7 +6,7 @@ OAuth 2.0 client-credentials grant, following
 `website/docs/developer-guide/model-provider-plugin.md`.
 
 The plugin itself works — main chat, streaming, model catalog and token refresh all
-behave correctly. But three separate code paths resolve providers against static tables
+behave correctly. But four separate code paths resolve providers against static tables
 or the external models.dev catalog rather than the live registry that
 `register_provider()` populates. Each produces a distinct symptom, and none is
 discoverable from the documentation.
@@ -32,6 +32,7 @@ Instrumenting both seams and calling the real title generator:
 
 ```python
 from agent.title_generator import generate_title
+
 # spy installed on AgentGatewayOAuthProfile.build_api_kwargs_extras and .default_headers
 generate_title(user_message="…", assistant_response="…", timeout=90)
 ```
@@ -118,7 +119,7 @@ pricing and model metadata, not for validating that a provider exists.
 Adjacent warning, same family:
 
 ```
-⚠ model.default 'custom/biglambda' uses a vendor/model slug but provider is
+⚠ model.default 'custom/my-model' uses a vendor/model slug but provider is
   'agentgateway' (vendor-prefixed slugs belong to aggregators like openrouter)
 ```
 
