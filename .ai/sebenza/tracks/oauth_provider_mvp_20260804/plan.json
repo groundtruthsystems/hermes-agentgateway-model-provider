@@ -153,34 +153,39 @@
     {
       "id": "phase-5",
       "name": "Provider profile and registration",
-      "status": "backlog",
+      "status": "done",
       "blocked_reason": null,
       "tasks": [
         {
           "id": "phase-5-task-1",
           "name": "Write failing tests for the profile, injection and collision guard",
           "description": "Cover FR-1, FR-9 and FR-10: build_api_kwargs_extras returns ({}, {'extra_headers': {'Authorization': 'Bearer <token>'}}) and reads the current token on each call; a request_overrides entry that would replace extra_headers or Authorization raises an error naming the conflicting key (acceptance criterion 10); and the profile declares name 'agentgateway', the documented aliases, api_mode 'chat_completions', and the env_vars tuple.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "b3c4dc6"
         },
         {
           "id": "phase-5-task-2",
           "name": "Implement AgentGatewayOAuthProfile and register it",
           "description": "Subclass ProviderProfile following the bundled Vercel ai-gateway plugin as the structural template. Override build_api_kwargs_extras per FR-9 and add the collision guard per FR-10. Instantiate the profile and call register_provider() in __init__.py as the only import-time side effect (FR-1). Write plugin.yaml with kind: model-provider.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "b3c4dc6"
         },
         {
           "id": "phase-5-task-3",
           "name": "Write tests for and implement the fetch_models override",
           "description": "Cover FR-11: override fetch_models so the catalog request authenticates with the bearer token rather than the api_key placeholder, and returns None on failure so the caller falls back to fallback_models. Note that the base implementation would authenticate with the placeholder and fail, which is why this override is required rather than optional.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "b3c4dc6"
         },
         {
           "id": "phase-5-task-4",
           "name": "Phase verification & checkpoint",
           "description": "Per workflow.md. Then commit, attach and push the git note, and record the SHAs.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "b3c4dc6"
         }
-      ]
+      ],
+      "checkpoint_sha": "b3c4dc6"
     },
     {
       "id": "phase-6",
