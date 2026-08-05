@@ -145,3 +145,76 @@ drop-in; `agentgateway` resolvable by name and both aliases; `hermes doctor` per
 real token exchange and reports `agentgateway (OAuth)` by display name; and with
 configuration absent, our `ConfigurationError` message appears verbatim in Hermes' warning
 log while the other 37 providers keep working — `_import_plugin_dir` is failure-isolated.
+
+## Host integration contract (promoted from the closed MVP track, 2026-08-05)
+
+These are the findings the first track paid for. They are recorded here because the
+track's `design.md` and `spec.md` were deleted at close-out, and every one of them is a
+trap that costs a day to rediscover. All were measured against a live Hermes Agent
+v0.20.0, not inferred from documentation.
+
+### Configuration must be loaded lazily, never at import
+
+Hermes runs provider discovery **before** `$HERMES_HOME/.env` is loaded into the
+environment. A plugin that reads configuration at import time therefore sees an empty
+environment and raises; `_import_plugin_dir` catches that, logs a warning, and **drops the
+plugin**. A perfectly configured provider then never appears at all.
+
+Measured: `.env` loaded before discovery → `list_providers()` returns 38 with
+`agentgateway` present. Discovery first, which is what the CLI does → 37 and the provider
+is absent.
+
+So `register()` must not validate. It registers a profile wired to a lazy source that
+loads and validates on first use, under a lock, cached. This reverses the intuitive
+"fail fast at load" rule: here, failing at load means *disappearing*, and a provider that
+is visible-but-erroring is far more diagnosable than one that is missing.
+
+### Registration requires the drop-in directory; the pip entry point is not enough
+
+`providers/__init__.py::_discover_providers` populates the model-provider registry from
+three directory sources only — bundled `plugins/model-providers/<name>/`, user
+`$HERMES_HOME/plugins/model-providers/<name>/`, and legacy `providers/<name>.py`. It never
+reads entry points.
+
+The `hermes_agent.plugins` group *is* consumed, but by `hermes_cli/plugins.py` (the
+hooks/commands plugin system), and its `_load_entrypoint_module` returns `ep.load()`
+**without calling it**. A pip-only install is therefore listed by `hermes plugins list`
+and absent from `list_providers()`.
+
+Both installs are required: pip provides importability, the drop-in provides discovery.
+`hermes plugins enable` is irrelevant to model providers, so a `not enabled` row is
+expected.
+
+### `hermes doctor` cannot verify an OAuth provider — it is a guaranteed false negative
+
+Doctor's provider health check probes `<base_url>/models` itself with
+`Authorization: Bearer <api_key>`. For this provider the resolved `api_key` is the OAuth
+*client secret*, so the gateway answers `401` and doctor prints `(invalid API key)`.
+It never calls the profile's `fetch_models`. Reproduced by sending the raw secret as a
+bearer by hand and observing the same `401`.
+
+Consequence: never use `hermes doctor` as the acceptance signal for a token-exchanging
+provider. `scripts/verify_provider.py` exists for that.
+
+### Tenant-scoped gateways need a routing header alongside the token
+
+A valid access token is not sufficient. Our agentgateway deployment answers
+`403 authorization failed` without a tenant header and `200` with it. Hardcoding any
+vendor's header in a public plugin would be wrong, so this is operator-configured via
+`AGENTGATEWAY_EXTRA_HEADERS` (a JSON object), applied to **both** the inference and
+catalog requests. `Authorization` is rejected in that map — the provider owns it.
+
+### The `env_vars` placeholder trade-off
+
+Declaring the client secret in `env_vars` is what makes Hermes consider the provider
+configured, and it is what generates doctor's "check `AGENTGATEWAY_CLIENT_SECRET` in .env"
+hint. The cost is that Hermes derives its client-level `Authorization` from the secret.
+The per-request `extra_headers` override is what keeps the secret off the wire, verified
+against `openai` 2.24.0 and 2.53.0 — which is why that override is pinned by a dedicated
+regression test rather than assumed.
+
+### Version cap
+
+`requires-python` mirrors Hermes' own `">=3.11,<3.14"`. Reviewers will assume Hermes runs
+on 3.14 because the *system* interpreter often does; the Hermes venv does not
+(`hermes --version` reported 3.11.15). Do not widen without checking upstream.

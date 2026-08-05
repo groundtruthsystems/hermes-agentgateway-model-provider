@@ -44,9 +44,12 @@ key — is precisely what such gateways exist to prevent.
    `Authorization: Bearer <token>` on requests to the OpenAI-compliant endpoint.
 4. **Conformance to the Hermes plugin contract** — subclass `ProviderProfile`, register via
    `register_provider()`, declare `api_mode: chat_completions`, ship a `plugin.yaml` manifest.
-5. **Pip-installable distribution** — publish with a `[project.entry-points."hermes_agent.plugins"]`
-   entry point, while remaining usable as a drop-in directory under
-   `$HERMES_HOME/plugins/model-providers/`.
+5. **Installable distribution** — publish with a `[project.entry-points."hermes_agent.plugins"]`
+   entry point **and** a drop-in directory for `$HERMES_HOME/plugins/model-providers/`.
+   *Corrected 2026-08-05 from live verification:* these are not alternatives. Hermes'
+   model-provider registry is populated by a directory scan that never reads entry points,
+   so pip provides importability and the drop-in provides discovery. Both are required.
+   See `tech-stack.md` → Host integration contract.
 6. **Credential hygiene** — secrets sourced from environment/`.env`, never from tracked config;
    tokens and secrets never logged.
 7. **Live model catalog** — override `fetch_models` so the catalog request authenticates with the bearer
