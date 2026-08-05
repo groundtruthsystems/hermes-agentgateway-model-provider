@@ -3,7 +3,7 @@
 `oauth_provider_mvp_20260804` · feature
 
 ## Documents
-- [Design](./design.md) — use cases, diagrams, and verified five-domain architecture
+- [Design](./design.md) — use cases, diagrams, five-domain architecture
+- [Spec](./spec.md) — configuration contract, functional & non-functional requirements, acceptance criteria
+- [Plan](./plan.json) — 7 phases, 26 tasks
 - [Metadata](./metadata.json)
-
-*The spec and plan are added by the planning stage.*

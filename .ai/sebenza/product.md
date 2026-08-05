@@ -49,6 +49,8 @@ key — is precisely what such gateways exist to prevent.
    `$HERMES_HOME/plugins/model-providers/`.
 6. **Credential hygiene** — secrets sourced from environment/`.env`, never from tracked config;
    tokens and secrets never logged.
+7. **Live model catalog** — override `fetch_models` so the catalog request authenticates with the bearer
+   token, and the model picker lists what the gateway actually serves.
 
 ## Non-goals (v1)
 
@@ -61,8 +63,10 @@ key — is precisely what such gateways exist to prevent.
 - **OAuth `scope` and `audience` parameters** — deferred. Expected to be the first follow-up, as most
   production IdPs require at least one.
 - **mTLS / private-key-JWT client authentication** — client secret only.
-- **Live model catalog discovery** (`fetch_models`) — rely on `fallback_models`; the picker will show
-  a static list.
+- ~~**Live model catalog discovery** (`fetch_models`)~~ — **moved into v1 scope (2026-08-04).** Planning
+  found it is near-free: the base class already implements the fetch, and overriding it to use our bearer
+  token is a few lines. Left out, the base implementation would authenticate with the `api_key`
+  placeholder and fail, leaving the model picker empty — so excluding it cost more than including it.
 - **Other grant types** — no device code, authorization code, or refresh-token flows.
 - **Non-`chat_completions` API modes** — no `anthropic_messages`, `codex_responses`, or
   `bedrock_converse`.
