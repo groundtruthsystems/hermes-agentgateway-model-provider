@@ -5,28 +5,32 @@
     {
       "id": "phase-1",
       "name": "Project bootstrap",
-      "status": "backlog",
+      "status": "done",
       "blocked_reason": null,
       "tasks": [
         {
           "id": "phase-1-task-1",
           "name": "Scaffold the uv project and package layout",
           "description": "Create pyproject.toml (hatchling backend, requires-python >=3.11,<3.14, project metadata, AGPL-3.0 classifier), .python-version, and .gitignore including .venv/. Create the package layout for the plugin with an empty __init__.py and a tests/ directory. Run uv sync to create .venv and commit uv.lock. Declare runtime dependencies as permissive ranges only (httpx >=0.27,<1; PyJWT[crypto] >=2.8,<3; openai >=2,<3) and dev dependencies (pytest, pytest-asyncio, respx, pytest-cov, ruff, mypy). Per project-overrides.md, never add an exact pin on a host-provided package.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "9cba5d6"
         },
         {
           "id": "phase-1-task-2",
           "name": "Configure tooling and quality gates",
           "description": "Configure ruff (lint + format, line length 88), mypy in strict mode, and pytest with an 'integration' marker excluded by default plus coverage settings. Add a GitHub Actions workflow running the full gate (ruff format --check, ruff check, mypy --strict, pytest --cov) across Python 3.11, 3.12, and 3.13. Verify every command in workflow.md's 'Before Committing' block runs clean on the empty project.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "9cba5d6"
         },
         {
           "id": "phase-1-task-3",
           "name": "Phase verification & checkpoint",
           "description": "Per workflow.md Phase Completion Verification and Checkpointing Protocol. Create the single phase commit, attach the verification report as a git note and push it (git push origin refs/notes/commits), then record checkpoint_sha on the phase and the same commit_sha on every task in this phase.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "9cba5d6"
         }
-      ]
+      ],
+      "checkpoint_sha": "9cba5d6"
     },
     {
       "id": "phase-2",
