@@ -235,7 +235,7 @@
           "name": "Complete the pre-release checklist and end-to-end verification",
           "description": "Run workflow.md's Pre-Release Checklist: CI green on 3.11, 3.12 and 3.13; coverage >80% overall with 100% branch on the credential and token modules; ruff and mypy --strict clean; no credential or internal identifier in the built artifacts. Then verify acceptance criteria 1 and 2 end to end against a live IdP and gateway, including survival across at least one real token expiry.",
           "status": "done",
-          "commit_sha": "d5c2036"
+          "commit_sha": "6898cc5"
         },
         {
           "id": "phase-7-task-3",
