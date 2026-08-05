@@ -7,6 +7,13 @@ name = "hermes-agentgateway-model-provider"
 version = "0.1.0"
 description = "Hermes Agent model provider that authenticates to an OAuth-protected, OpenAI-compliant agentgateway endpoint using the OAuth 2.0 client-credentials grant."
 readme = "README.md"
+# Deliberately mirrors Hermes Agent's own `requires-python` (also ">=3.11,<3.14").
+# Do not widen this to include 3.14 without checking upstream first. Reviewers have
+# assumed Hermes runs on 3.14 because the *system* interpreter often is; the Hermes
+# venv does not. Measured on a v0.20.0 install: `hermes --version` reports Python
+# 3.11.15, and upstream excludes 3.14 because Rust-backed transitive dependencies
+# lack cp314 wheels. Advertising 3.14 support would let the package install where no
+# Hermes can load it. Revisit when upstream lifts its own cap.
 requires-python = ">=3.11,<3.14"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
@@ -52,6 +59,9 @@ dev = [
   "ruff>=0.6",
   "mypy>=1.11",
   "openai>=2,<3",
+  # scripts/verify_provider.py loads $HERMES_HOME/.env the way Hermes does. Host
+  # provided at runtime; needed here so `mypy --strict .` can resolve it.
+  "python-dotenv>=1,<2",
 ]
 
 [tool.hatch.build.targets.wheel]

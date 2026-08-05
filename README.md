@@ -122,7 +122,9 @@ The provider also answers to the aliases `agentgateway-oauth` and `agw`.
 > provider is the OAuth *client secret*, not an access token — so the gateway answers
 > `401` and doctor prints `(invalid API key)`. It never calls the provider's
 > `fetch_models`. Confirmed against Hermes Agent v0.20.0 (`hermes_cli/doctor.py`). A red
-> line there does **not** mean your configuration is wrong.
+> line there does **not** mean your configuration is wrong. See
+> [Why your client secret appears as Hermes' API key](#why-your-client-secret-appears-as-hermes-api-key)
+> for the mechanism.
 
 Use the bundled verification script instead. Run it with the interpreter Hermes uses, so
 it reads the same `.env` and dependencies:
@@ -179,6 +181,34 @@ Token lifetime is resolved in strict order: `expires_in` from the token response
 an unverified JWT `exp` claim, then `AGENTGATEWAY_DEFAULT_EXPIRY`. This matters — an IdP
 issuing **opaque** (non-JWT) tokens works correctly and is not re-fetched on every
 request.
+
+### Why your client secret appears as Hermes' API key
+
+Worth understanding, because it explains the `hermes doctor` result above.
+
+Hermes decides whether a provider is configured by looking at the `env_vars` a provider
+declares and checking whether one of them holds a value. This provider declares
+`AGENTGATEWAY_CLIENT_SECRET` there, so Hermes treats **your client secret as the
+provider's `api_key`** — that is what makes the provider show up as configured in
+`doctor`, the setup wizard, and credential resolution. Without it the provider would look
+unconfigured and be unusable.
+
+The consequence is that Hermes builds its client-level `Authorization` header from the
+client secret. That header never reaches the gateway in normal operation: on every request
+this plugin returns a per-request `extra_headers` entry, and a per-request header
+overrides the client-level one. It also explains why `hermes doctor` fails — doctor
+ignores the plugin and probes the gateway directly with that client-level header, so the
+gateway sees a client secret where it expects an access token and answers `401`.
+
+Two consequences worth knowing:
+
+- **If that override were ever bypassed, the client secret rather than an access token
+  would be sent to your gateway.** Because that matters, the override is pinned by a
+  dedicated regression test (`tests/test_seam_extra_headers.py`) rather than assumed. It
+  is verified against `openai` **2.24.0** — the version Hermes Agent pins — and **2.53.0**.
+- **Treat your gateway as a party that could receive the secret** if a future upstream
+  change broke that override. It is the same trust boundary the token already crosses, but
+  it is not nothing.
 
 ## Known limitations
 
