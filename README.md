@@ -1,0 +1,265 @@
+# Hermes AgentGateway Model Provider
+
+Lets [Hermes Agent](https://hermes-agent.nousresearch.com/) use models behind an
+OAuth-protected, OpenAI-compliant [agentgateway](https://agentgateway.dev/) endpoint —
+so you can drop long-lived API keys in favour of short-lived, revocable access tokens.
+
+Hermes Agent authenticates to model endpoints with a static API key. It supports
+several OAuth flows, but none of them is the OAuth 2.0 **client-credentials** grant
+(RFC 6749 §4.4) — the standard way a non-interactive service authenticates itself. If
+your gateway requires machine-to-machine tokens, Hermes cannot reach it at all, and the
+usual workaround (minting a long-lived key) is exactly what such a gateway exists to
+prevent.
+
+This plugin closes that gap. It exchanges a client ID and secret for an access token,
+caches it, refreshes it before expiry, and presents it as the bearer credential on
+every chat-completions request. Once configured, nobody using Hermes needs to know it
+is there.
+
+## Prerequisites
+
+- **Hermes Agent** installed and working, on Python 3.11, 3.12, or 3.13.
+- An **OAuth 2.0 client** registered at your identity provider (IdP), enabled for the
+  `client_credentials` grant, with a client ID and secret.
+- The IdP's **token endpoint** URL and your gateway's **base URL**. Both must be HTTPS.
+
+## Install
+
+**Both steps are required.** Installing the package alone is not enough — see the note
+after step 2.
+
+### 1. Install the package into Hermes' Python environment
+
+The plugin runs inside the Hermes Agent process, so it must be importable there.
+
+```bash
+uv pip install --python ~/.hermes/hermes-agent/venv/bin/python \
+  hermes-agentgateway-model-provider
+```
+
+That path is the default for a standard install. If yours differs, the `hermes` launcher
+names the interpreter it uses:
+
+```bash
+grep -o '/.*/bin/hermes' "$(command -v hermes)"   # -> <env>/bin/hermes
+```
+
+Install into that same `<env>/bin/python`. The Hermes virtualenv may not include `pip`,
+which is why `uv pip install --python ...` is used rather than `python -m pip`.
+
+### 2. Register it as a model provider
+
+```bash
+mkdir -p "${HERMES_HOME:-$HOME/.hermes}/plugins/model-providers"
+cp -r dropin/agentgateway "${HERMES_HOME:-$HOME/.hermes}/plugins/model-providers/"
+```
+
+> **Why step 2 is not optional.** The package does declare a `hermes_agent.plugins` entry
+> point, and `hermes plugins list` will show it. But Hermes' *model-provider* registry is
+> populated by a directory scan — bundled plugins, then
+> `$HERMES_HOME/plugins/model-providers/<name>/`, then legacy `providers/*.py` — and that
+> scan does not read entry points. Verified against Hermes Agent v0.20.0
+> (`providers/__init__.py`, `_discover_providers`). With only the pip install the provider
+> is absent from `list_providers()` and unusable as a model provider.
+>
+> You do **not** need `hermes plugins enable agentgateway`. That flag belongs to the
+> general plugin system (hooks and commands); model-provider discovery is independent of
+> it, so `not enabled` in `hermes plugins list` is expected and harmless.
+
+## Configure
+
+Set these in `$HERMES_HOME/.env` (default `~/.hermes/.env`) or the process
+environment. **Never** put the secret in `config.yaml`, which is not a secret store.
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `AGENTGATEWAY_CLIENT_ID` | yes | — | OAuth client identifier |
+| `AGENTGATEWAY_CLIENT_SECRET` | yes | — | OAuth client secret |
+| `AGENTGATEWAY_TOKEN_URL` | yes | — | IdP token endpoint. Must be HTTPS. |
+| `AGENTGATEWAY_BASE_URL` | yes | — | Gateway base URL, usually ending `/v1`. Must be HTTPS. |
+| `AGENTGATEWAY_REFRESH_BUFFER` | no | `60` | Refresh this many seconds before expiry |
+| `AGENTGATEWAY_TOKEN_TIMEOUT` | no | `30` | Timeout for the token request, in seconds |
+| `AGENTGATEWAY_MAX_RETRIES` | no | `3` | Extra attempts on a transient token failure |
+| `AGENTGATEWAY_DEFAULT_EXPIRY` | no | `300` | Assumed token lifetime when the IdP reports none |
+
+```bash
+# ~/.hermes/.env
+AGENTGATEWAY_CLIENT_ID=your-client-id
+AGENTGATEWAY_CLIENT_SECRET=your-client-secret
+AGENTGATEWAY_TOKEN_URL=https://idp.example.com/oauth2/token
+AGENTGATEWAY_BASE_URL=https://gateway.example.com/v1
+```
+
+Then select the provider in `~/.hermes/config.yaml`:
+
+```yaml
+model:
+  provider: agentgateway
+  default: your-model-name
+```
+
+The provider also answers to the aliases `agentgateway-oauth` and `agw`.
+
+## Verify it works
+
+```bash
+hermes doctor
+```
+
+Look for a line naming the provider by its display name:
+
+```
+✓ agentgateway (OAuth)
+```
+
+`doctor` performs a real token exchange, so this line is a genuine end-to-end check of
+your client ID, secret, and token URL. A failure shows the reason inline and never
+includes a credential — for example, an unresolvable token host appears as:
+
+```
+⚠ agentgateway (OAuth) ([Errno -5] No address associated with hostname)
+```
+
+You can also confirm both installation steps landed:
+
+```bash
+hermes plugins list | grep agentgateway   # expect rows for 'user' and 'entrypoint'
+```
+
+Then start a session and send a message; a normal reply means the token exchange,
+caching, and bearer injection are all working.
+
+To confirm refresh behaviour, keep a session open past your token's lifetime and send
+another message. It should answer without any interruption or re-authentication
+prompt.
+
+## How it works
+
+1. On load, configuration is read and validated. Anything missing or non-HTTPS fails
+   immediately — you learn at startup, not from a confusing `401` on your first message.
+2. On each request, Hermes asks the provider for its extra API kwargs. The plugin
+   returns the current access token as a per-request
+   `extra_headers: {"Authorization": "Bearer ..."}`.
+3. If the cached token is within the refresh buffer of expiry, it is exchanged for a
+   new one first. Concurrent requests converge on a **single** exchange rather than
+   each launching their own.
+4. Tokens live in memory only. Nothing is written to disk.
+
+Token lifetime is resolved in strict order: `expires_in` from the token response, then
+an unverified JWT `exp` claim, then `AGENTGATEWAY_DEFAULT_EXPIRY`. This matters — an IdP
+issuing **opaque** (non-JWT) tokens works correctly and is not re-fetched on every
+request.
+
+## Known limitations
+
+Stated plainly, because each one can surprise you in production.
+
+- **Auxiliary models routed through the async client are not authenticated by this
+  plugin.** Hermes' async auxiliary path takes provider headers from the static
+  `default_headers` field and never calls the hook this plugin uses, so a rotating
+  token cannot reach it. If you use auxiliary models (compression, summarisation),
+  configure a separate provider for them. `trajectory_compressor.py` builds its client
+  directly and consults no provider profile at all, so no plugin can cover it.
+- **No recovery from an unexpected `401`.** The hook runs while a request is being
+  built and never sees the response, so the plugin cannot re-authenticate and retry.
+  Instead it *prevents* expiry-driven `401`s with the refresh buffer. A `401` you do see
+  means something else — a revoked client, clock skew, or a gateway policy change.
+- **A `request_overrides` entry for `extra_headers` or `Authorization` in your Hermes
+  configuration will silently replace the credential**, leaving requests
+  unauthenticated. Hermes applies those overrides after this plugin contributes its
+  header, and does not pass them to the plugin, so this cannot be detected for you.
+  Do not set them for this provider.
+- **The token cache is per process.** N Hermes processes means N token exchanges per
+  lifetime. Worth mentioning to whoever sizes your IdP's rate limits.
+- **No OAuth `scope` or `audience` parameter.** If your IdP requires either, this
+  release will not work for you yet.
+- **Client secret only.** No mTLS or private-key-JWT client authentication.
+- **`chat_completions` only.** No `anthropic_messages`, `codex_responses`, or
+  `bedrock_converse`.
+
+## Troubleshooting
+
+**`ConfigurationError: ... must use HTTPS`**
+A URL is `http://`. Both the token endpoint and the gateway base URL carry credentials,
+so plaintext is refused rather than warned about. Use `https://`. This includes local
+development — there is deliberately no `localhost` exemption.
+
+**`ConfigurationError: AGENTGATEWAY_... is not set or is empty`**
+The named variable is missing from Hermes' environment. Check `$HERMES_HOME/.env`, and
+remember that Hermes clears `PYTHONPATH`/`PYTHONHOME` — a variable exported only in
+your shell may not reach it.
+
+**`ConfigurationError: this plugin must be loaded by Hermes Agent`**
+The package was imported outside the host process. Install it into the environment
+Hermes runs in, and let Hermes load it.
+
+**`TokenExchangeError: the identity provider rejected the client credentials`**
+The IdP returned a 4xx. The client ID or secret is wrong, or the client is not enabled
+for the `client_credentials` grant. This is *not* retried, deliberately — repeated
+attempts with a bad secret can trip an account lockout.
+
+**`TokenExchangeError: could not reach the identity provider`**
+Network or DNS failure reaching the token endpoint, after exhausting retries. Check
+egress from the Hermes host and that `AGENTGATEWAY_TOKEN_URL` is correct.
+
+**`TokenExchangeError: the identity provider response was not valid JSON`**
+The token URL probably points at a login page or a proxy error page rather than an
+OAuth 2.0 token endpoint.
+
+**`TokenExchangeError: ... contained no usable access_token`**
+The endpoint answered but returned no `access_token`. Confirm it implements the
+client-credentials grant.
+
+**A `401` from the gateway, with the token exchange succeeding**
+The token is being issued but rejected. Check clock skew on the Hermes host, whether
+the client was revoked, and whether the gateway requires a scope or audience this
+release does not send.
+
+**The model picker is empty**
+The catalog request failed. It is authenticated with the bearer token and returns
+nothing rather than failing startup, so check that your gateway serves `/models` at the
+configured base URL.
+
+**Credentials appear in a log**
+They should not — report it as a security bug. Every credential passes through a single
+redaction helper, request and response bodies are never logged, and this is covered by
+regression tests.
+
+### Rotating a leaked secret
+
+Rotate at the IdP. The plugin re-reads credentials from the environment on **each
+refresh**, so a new secret takes effect at the next refresh without restarting Hermes.
+Update `$HERMES_HOME/.env` at the same time so the change survives a restart.
+
+## Security notes
+
+- Credentials are read only from the environment. None has a default, and none is read
+  from a tracked file.
+- The client secret and access token are held in memory only, wrapped in a type whose
+  `repr` and `str` are redacted, so accidental interpolation cannot disclose them.
+- Redaction uses a fixed mask — no prefixes, no "last 4".
+- **Request and response bodies are never logged**, at any level. In a healthcare
+  deployment, prompt and completion traffic may contain PHI; this plugin passes it
+  through without reading or storing it, and that prohibition is what keeps it a
+  conduit rather than a processor.
+- HTTPS is enforced on both URLs at load time.
+
+## Development
+
+```bash
+uv sync --all-extras          # create .venv from the lockfile
+uv run pytest                 # unit tests; no network access
+uv run pytest -m integration  # live IdP/gateway tests (needs credentials)
+uv run ruff check . && uv run ruff format --check .
+uv run mypy --strict .
+uv run python scripts/check_coverage.py   # 100% on the credential path
+```
+
+Hermes Agent is the *host*, not a dependency, so it cannot be installed for tests.
+`tests/hermes_stub.py` mirrors `providers.base.ProviderProfile`, and
+`typings/providers/` declares the same contract for `mypy` — so drift in how we call it
+becomes a type error rather than an untyped hole.
+
+## License
+
+GNU Affero General Public License v3.0 only. See [LICENSE](./LICENSE).

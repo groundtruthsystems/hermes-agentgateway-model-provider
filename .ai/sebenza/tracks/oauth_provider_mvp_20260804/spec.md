@@ -60,7 +60,29 @@ Phase 2).
 | **FR-11** | Override `fetch_models` so the catalog request authenticates with the bearer token rather than the `api_key` placeholder. Return `None` on failure so the caller falls back to `fallback_models`. |
 | **FR-12** | Route every credential through a single redaction helper. Hold the secret in a wrapper type whose `__repr__` and `__str__` are redacted, so accidental interpolation cannot disclose it. Use a fixed mask — never a prefix, suffix, or "last 4". |
 | **FR-13** | Provide distinct error types: `ConfigurationError` (load-time, operator-fixable) and `TokenExchangeError` (IdP interaction). An IdP failure and a gateway failure must never produce the same message. Every message states what failed, why, and the one next action. |
-| **FR-14** | Distribute two ways: a pip package exposing `[project.entry-points."hermes_agent.plugins"]`, and a drop-in directory installable to `$HERMES_HOME/plugins/model-providers/agentgateway/`. |
+| **FR-14** | Distribute two ways: a pip package exposing `[project.entry-points."hermes_agent.plugins"]`, and a drop-in directory installable to `$HERMES_HOME/plugins/model-providers/agentgateway/`. **Amended 2026-08-04 after verification against a real Hermes Agent v0.20.0:** these are not alternatives — **both are required**. See below. |
+
+### FR-14 amendment — the pip entry point alone does not register a model provider
+
+Verified against a live Hermes Agent v0.20.0 installation, not inferred from docs.
+
+`providers/__init__.py::_discover_providers` populates the model-provider registry from
+exactly three sources: bundled `plugins/model-providers/<name>/`, user
+`$HERMES_HOME/plugins/model-providers/<name>/`, and legacy `providers/<name>.py`. Each is
+imported and expected to call `register_provider()` **at module level**. It never reads
+entry points.
+
+The `hermes_agent.plugins` group *is* consumed, but by `hermes_cli/plugins.py` — the
+general plugin system for hooks and commands — and its `_load_entrypoint_module` returns
+`ep.load()`, which yields the callable **without calling it**. So a pip-only install is
+listed by `hermes plugins list` yet absent from `list_providers()` and unusable.
+
+Consequence: the pip install provides *importability*, and the drop-in directory provides
+*discovery*. The README documents both steps as mandatory. The `plugins enable` flag is
+irrelevant to model providers, so `not enabled` in `hermes plugins list` is expected.
+
+Measured: 37 providers before installing the drop-in, 38 after, with `agentgateway`
+resolvable by name and by both aliases.
 
 ## Non-functional requirements
 

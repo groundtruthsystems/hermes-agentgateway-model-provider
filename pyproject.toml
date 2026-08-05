@@ -6,6 +6,7 @@ build-backend = "hatchling.build"
 name = "hermes-agentgateway-model-provider"
 version = "0.1.0"
 description = "Hermes Agent model provider that authenticates to an OAuth-protected, OpenAI-compliant agentgateway endpoint using the OAuth 2.0 client-credentials grant."
+readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]

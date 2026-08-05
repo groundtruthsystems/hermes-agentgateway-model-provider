@@ -220,20 +220,20 @@
     {
       "id": "phase-7",
       "name": "Documentation and release readiness",
-      "status": "backlog",
+      "status": "doing",
       "blocked_reason": null,
       "tasks": [
         {
           "id": "phase-7-task-1",
           "name": "Write the README and troubleshooting guide",
           "description": "Follow the ordering mandated by product-guidelines.md: what it does, prerequisites, install, configure, verify it works, troubleshoot. Troubleshooting is a first-class section, not an appendix. Document the full configuration contract, the request_overrides caveat from FR-10, and the per-process token cache implication. Use only reserved example domains. Do not include the corporate tagline. Apply the terminology table (Hermes Agent, agentgateway, OAuth 2.0, identity provider). MUST also document the async auxiliary client limitation decided at the Phase 2 gate: auxiliary models routed through the async client are NOT authenticated by this plugin (that path reads the static profile.default_headers and never calls build_api_kwargs_extras), and trajectory_compressor.py bypasses the profile entirely. Recommend configuring a separate provider for auxiliary models.",
-          "status": "backlog"
+          "status": "done"
         },
         {
           "id": "phase-7-task-2",
           "name": "Complete the pre-release checklist and end-to-end verification",
           "description": "Run workflow.md's Pre-Release Checklist: CI green on 3.11, 3.12 and 3.13; coverage >80% overall with 100% branch on the credential and token modules; ruff and mypy --strict clean; no credential or internal identifier in the built artifacts. Then verify acceptance criteria 1 and 2 end to end against a live IdP and gateway, including survival across at least one real token expiry.",
-          "status": "backlog"
+          "status": "doing"
         },
         {
           "id": "phase-7-task-3",

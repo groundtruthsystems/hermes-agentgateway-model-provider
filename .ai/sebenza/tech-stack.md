@@ -113,3 +113,35 @@ instead; recorded as a non-goal in `product.md`.
 
 `ruff` clean · `mypy --strict` clean · `pytest` green · coverage >80% · CI on GitHub Actions across
 Python 3.11/3.12/3.13.
+
+## Verified against a live Hermes Agent (2026-08-04)
+
+Verification moved from simulation to the real host once Hermes Agent was installed
+locally. Tested against **v0.20.0** (Python 3.11.15), and earlier against v0.15.1.
+
+**Host pins observed** — matching what this document predicted: `httpx` 0.28.1,
+`openai` 2.24.0, `pydantic` 2.13.4, `PyJWT` 2.13.0.
+
+**NFR-4 confirmed.** `uv pip install` of the wheel into the Hermes virtualenv reported
+"Installed 1 package" with **zero** dependency changes; every host pin was byte-identical
+afterwards. The permissive-ranges rule works as intended. Note the Hermes virtualenv has
+no `pip`, so `uv pip install --python <interp>` is required.
+
+**Injection seam confirmed in the shipped source**, at the exact locations this document
+cites: `api_kwargs.update(top_level_from_profile)` at
+`agent/transports/chat_completions.py:672`, and the "Build chat.completions.create()
+kwargs" docstring at `:356`. v0.15.1 had the same seam at different line numbers and did
+not pass `base_url` into the hook — our `**context` signature absorbs that difference.
+
+**Discovery finding that changed the install story.** The documented
+`hermes_agent.plugins` entry point does **not** register a model provider:
+`_discover_providers` scans only plugin directories and legacy modules, and the entry-point
+group is consumed by the separate hooks/commands plugin system whose loader returns the
+callable without invoking it. Both the pip install (importability) and the drop-in
+directory (discovery) are therefore required. Recorded in `spec.md` as an FR-14 amendment.
+
+**End-to-end behaviour observed in the real host:** provider count 37 → 38 after the
+drop-in; `agentgateway` resolvable by name and both aliases; `hermes doctor` performs a
+real token exchange and reports `agentgateway (OAuth)` by display name; and with
+configuration absent, our `ConfigurationError` message appears verbatim in Hermes' warning
+log while the other 37 providers keep working — `_import_plugin_dir` is failure-isolated.
