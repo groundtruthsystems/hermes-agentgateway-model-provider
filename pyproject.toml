@@ -78,6 +78,10 @@ include = [
 line-length = 88
 target-version = "py311"
 src = ["src", "tests"]
+# typings/ declares an EXTERNAL API (the host's plugin contract) rather than
+# our own code. Stub conventions differ from source conventions, and its
+# signatures are not ours to change, so it is not linted.
+extend-exclude = ["typings"]
 
 [tool.ruff.lint]
 select = [
@@ -124,9 +128,23 @@ convention = "pep257"
 # so the rule stays on and the handful of URL constants whose names contain
 # "token" carry a targeted per-line suppression instead.
 
+# profile.py implements an EXTERNAL contract (Hermes Agent's ProviderProfile), so
+# its signatures are not ours to choose. `**context: Any` mirrors the upstream
+# hook exactly, and several parameters are contract-mandated but intentionally
+# unused — `fetch_models(api_key=...)` ignores api_key on purpose, since ignoring
+# the placeholder credential in favour of a real bearer token is the whole reason
+# the method is overridden. Narrowing or renaming them would break the contract.
+"src/hermes_agentgateway_provider/profile.py" = ["ANN401", "ARG002"]
+# Same reasoning: the stub must mirror the upstream signatures it stands in for.
+"tests/hermes_stub.py" = ["ANN401", "ARG002"]
+
 [tool.mypy]
 # Check against the LOWEST supported version so 3.12+/3.13+ syntax cannot slip in.
 python_version = "3.11"
+# Hermes Agent is the HOST process, not a dependency, so its modules cannot be
+# installed. typings/ declares the documented plugin contract we build against —
+# stronger than ignore_missing_imports, because drift is then a type error.
+mypy_path = "typings"
 strict = true
 files = ["src", "tests"]
 warn_unreachable = true

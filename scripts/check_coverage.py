@@ -29,6 +29,7 @@ STRICT_MODULES = (
     "src/hermes_agentgateway_provider/errors.py",
     "src/hermes_agentgateway_provider/redaction.py",
     "src/hermes_agentgateway_provider/tokens.py",
+    "src/hermes_agentgateway_provider/profile.py",
 )
 
 REPORT = Path("coverage.json")
