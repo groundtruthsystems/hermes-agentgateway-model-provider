@@ -329,6 +329,28 @@ class TestRegistration:
         assert len(registry.registered) == 1
         assert registry.registered[0].name == "agentgateway"
 
+    def test_registering_outside_hermes_explains_itself(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Outside the host, a bare ModuleNotFoundError reads as a packaging bug.
+
+        Deliberately does NOT use the `registry` fixture, so the Hermes stub is
+        absent — the situation an operator hits when they pip-install the package
+        and call the entry point outside Hermes Agent.
+        """
+        import sys
+
+        hermes_stub.uninstall()
+        monkeypatch.setitem(sys.modules, "providers", None)
+
+        import hermes_agentgateway_provider
+
+        with pytest.raises(ConfigurationError) as exc:
+            hermes_agentgateway_provider.register()
+        message = str(exc.value)
+        assert "Hermes Agent" in message
+        assert "host process" in message
+
     def test_registration_surfaces_misconfiguration(
         self, registry: hermes_stub.Registry, monkeypatch: pytest.MonkeyPatch
     ) -> None:

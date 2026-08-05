@@ -39,8 +39,22 @@ def register() -> AgentGatewayOAuthProfile:
     exists inside the host — is not required merely to import this package.
 
     Raises:
-        ConfigurationError: If the environment is incomplete or invalid.
+        ConfigurationError: If this is not running inside Hermes Agent, or if the
+            environment is incomplete or invalid.
     """
-    from .profile import register as _register
+    try:
+        from .profile import register as _register
+    except ImportError as exc:
+        # `providers` is supplied by the host process, not by this distribution.
+        # A bare ModuleNotFoundError here reads as a packaging bug, which it is
+        # not, so say what actually happened and what to do about it.
+        msg = (
+            "this plugin must be loaded by Hermes Agent — the 'providers' module "
+            "is provided by the host process and is not importable here. Install "
+            "the package into the environment Hermes Agent runs in, then let "
+            "Hermes load it via its plugin entry point or a drop-in directory "
+            "under $HERMES_HOME/plugins/model-providers/."
+        )
+        raise ConfigurationError(msg) from exc
 
     return _register()

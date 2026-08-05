@@ -32,6 +32,12 @@ dependencies = [
   "PyJWT[crypto]>=2.8,<3",
 ]
 
+# Hermes Agent discovers pip-installed plugins through this entry point. The
+# target is a callable that registers the profile — see register() in
+# hermes_agentgateway_provider/__init__.py.
+[project.entry-points."hermes_agent.plugins"]
+agentgateway = "hermes_agentgateway_provider:register"
+
 [dependency-groups]
 # `openai` is a DEV dependency on purpose: the plugin never imports it at
 # runtime (it only contributes a headers dict), so declaring it as a runtime
@@ -60,6 +66,10 @@ include = [
   "src/",
   "tests/",
   "scripts/",
+  # Needed for the documented drop-in install path, and for `mypy` to run from
+  # an unpacked sdist (typings/ declares the host contract).
+  "dropin/",
+  "typings/",
   "pyproject.toml",
   "uv.lock",
   ".python-version",
