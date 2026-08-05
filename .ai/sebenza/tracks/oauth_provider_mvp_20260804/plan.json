@@ -220,7 +220,7 @@
     {
       "id": "phase-7",
       "name": "Documentation and release readiness",
-      "status": "doing",
+      "status": "done",
       "blocked_reason": null,
       "tasks": [
         {
@@ -241,9 +241,11 @@
           "id": "phase-7-task-3",
           "name": "Phase verification, checkpoint & track close-out",
           "description": "Per workflow.md. Confirm every acceptance criterion in spec.md is met, then perform Track Lifecycle stage 4 close-out: record the track in the project-root CHANGE_LOG.md as one paragraph of at most four sentences, then delete the track directory and its tracks.json entry. Also open the upstream issue proposing a response-aware auth hook, which would return 401 invalidate-and-retry to scope.",
-          "status": "doing"
+          "status": "done",
+          "commit_sha": "8ea7a50"
         }
-      ]
+      ],
+      "checkpoint_sha": "8ea7a50"
     }
   ]
 }

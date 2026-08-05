@@ -11,9 +11,9 @@
       "track_id": "oauth_provider_mvp_20260804",
       "type": "feature",
       "description": "OAuth client-credentials model provider MVP: let Hermes Agent authenticate to an OAuth-protected, OpenAI-compliant agentgateway endpoint via the client-credentials grant, with transparent token caching and refresh.",
-      "status": "doing",
+      "status": "done",
       "created_at": "2026-08-04T22:49:32Z",
-      "updated_at": "2026-08-05T13:01:39Z",
+      "updated_at": "2026-08-05T13:03:40Z",
       "design_path": ".ai/sebenza/tracks/oauth_provider_mvp_20260804/design.md",
       "spec_path": ".ai/sebenza/tracks/oauth_provider_mvp_20260804/spec.md",
       "plan_path": ".ai/sebenza/tracks/oauth_provider_mvp_20260804/plan.json",
@@ -57,14 +57,14 @@
         {
           "id": "phase-7",
           "name": "Documentation and release readiness",
-          "status": "doing",
+          "status": "done",
           "blocked_reason": null
         }
       ],
       "progress": {
         "total_tasks": 26,
-        "completed_tasks": 25,
-        "percentage": 96.2
+        "completed_tasks": 26,
+        "percentage": 100.0
       }
     }
   ]
