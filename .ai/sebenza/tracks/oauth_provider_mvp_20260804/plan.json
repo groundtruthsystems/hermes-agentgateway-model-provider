@@ -72,34 +72,39 @@
     {
       "id": "phase-3",
       "name": "Configuration, secrets and errors",
-      "status": "backlog",
+      "status": "done",
       "blocked_reason": null,
       "tasks": [
         {
           "id": "phase-3-task-1",
           "name": "Write failing tests for config loading, validation and redaction",
           "description": "Cover FR-2, FR-12 and FR-13: all four required variables present; each one missing in turn; non-numeric and non-positive optional values; and a non-HTTPS token URL rejected outright. Assert the secret wrapper's __repr__ and __str__ are redacted with a fixed mask and expose no prefix or suffix. Assert ConfigurationError messages name the offending variable and the fix. Use only reserved example domains such as https://idp.example.com/oauth2/token.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "584e4fa"
         },
         {
           "id": "phase-3-task-2",
           "name": "Implement OAuthProviderConfig and the secret wrapper",
           "description": "Implement OAuthProviderConfig.from_env() and validate() satisfying FR-2, including HTTPS enforcement on the token URL, and the redacted secret wrapper type per FR-12. Keep the module free of any Hermes import so it is unit-testable without the host.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "584e4fa"
         },
         {
           "id": "phase-3-task-3",
           "name": "Implement the redaction helper and error taxonomy",
           "description": "Implement the single shared redaction helper every credential passes through, plus ConfigurationError and TokenExchangeError per FR-13. Ensure no exception carries request form data, which contains the client secret. Add the regression test asserting a credential never appears in any message.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "584e4fa"
         },
         {
           "id": "phase-3-task-4",
           "name": "Phase verification & checkpoint",
           "description": "Per workflow.md. Verify 100% branch coverage on these modules, since they are on the credential path. Then commit, attach and push the git note, and record the SHAs.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "584e4fa"
         }
-      ]
+      ],
+      "checkpoint_sha": "584e4fa"
     },
     {
       "id": "phase-4",
