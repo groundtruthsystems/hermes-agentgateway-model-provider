@@ -48,7 +48,15 @@ def build_profile(
 
     config = make_config(**config_overrides)
     source = ClientCredentialsTokenSource(config, time_fn=clock, sleep_fn=sleeper)
-    return profile_module.build_profile(config, source)
+    return profile_module.build_profile(source, base_url=config.base_url)
+
+
+REQUIRED_ENV = (
+    "AGENTGATEWAY_CLIENT_ID",
+    "AGENTGATEWAY_CLIENT_SECRET",
+    "AGENTGATEWAY_TOKEN_URL",
+    "AGENTGATEWAY_BASE_URL",
+)
 
 
 def ok_token_route(token: str = OPAQUE_TOKEN, expires_in: int = 3600) -> respx.Route:
@@ -160,6 +168,50 @@ class TestTokenInjection:
         profile = build_profile(registry, clock, sleeper)
         assert "Authorization" not in profile.default_headers
         assert "authorization" not in {k.lower() for k in profile.default_headers}
+
+
+class TestConfiguredExtraHeaders:
+    """Operator headers must reach BOTH the inference and catalog requests.
+
+    A tenant-scoped gateway returns 403 without its routing header even when the
+    token is valid, so missing them on either path makes the provider unusable.
+    """
+
+    @respx.mock
+    def test_extra_headers_accompany_the_bearer_token(
+        self, registry: hermes_stub.Registry, clock: FakeClock, sleeper: RecordingSleep
+    ) -> None:
+        ok_token_route()
+        profile = build_profile(registry, clock, sleeper, extra_headers={"x-org": "2"})
+        _, top_level = profile.build_api_kwargs_extras()
+        assert top_level["extra_headers"] == {
+            "x-org": "2",
+            "Authorization": f"Bearer {OPAQUE_TOKEN}",
+        }
+
+    @respx.mock
+    def test_configured_headers_cannot_displace_authorization(
+        self, registry: hermes_stub.Registry, clock: FakeClock, sleeper: RecordingSleep
+    ) -> None:
+        """Belt and braces: config rejects it, and the merge order wins anyway."""
+        ok_token_route()
+        profile = build_profile(
+            registry, clock, sleeper, extra_headers={"Authorization": "Bearer wrong"}
+        )
+        _, top_level = profile.build_api_kwargs_extras()
+        assert top_level["extra_headers"]["Authorization"] == f"Bearer {OPAQUE_TOKEN}"
+
+    @respx.mock
+    def test_extra_headers_are_sent_on_the_catalog_request(
+        self, registry: hermes_stub.Registry, clock: FakeClock, sleeper: RecordingSleep
+    ) -> None:
+        ok_token_route()
+        catalog = respx.get(f"{BASE_URL}/models").mock(
+            return_value=httpx.Response(200, json={"data": [{"id": "m"}]})
+        )
+        profile = build_profile(registry, clock, sleeper, extra_headers={"x-org": "2"})
+        assert profile.fetch_models() == ["m"]
+        assert catalog.calls.last.request.headers["x-org"] == "2"
 
 
 class TestOverrideCollisionGuard:
@@ -351,20 +403,117 @@ class TestRegistration:
         assert "Hermes Agent" in message
         assert "host process" in message
 
-    def test_registration_surfaces_misconfiguration(
+    def test_registration_succeeds_even_with_no_configuration(
         self, registry: hermes_stub.Registry, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """FR-2: fail at load, not on the operator's first message."""
-        for name in (
-            "AGENTGATEWAY_CLIENT_ID",
-            "AGENTGATEWAY_CLIENT_SECRET",
-            "AGENTGATEWAY_TOKEN_URL",
-            "AGENTGATEWAY_BASE_URL",
-        ):
+        """Registration must NOT validate configuration.
+
+        Hermes runs provider discovery before `$HERMES_HOME/.env` is loaded, so
+        validating here made a correctly-configured provider disappear entirely —
+        `_import_plugin_dir` catches the error and drops the plugin. Verified against
+        Hermes Agent v0.20.0. Registering unconditionally is what lets `.env` work.
+        """
+        for name in REQUIRED_ENV:
             monkeypatch.delenv(name, raising=False)
 
         from hermes_agentgateway_provider import register
 
-        with pytest.raises(ConfigurationError):
-            register()
-        assert registry.registered == []
+        profile = register()
+        assert profile.name == "agentgateway"
+        assert len(registry.registered) == 1
+
+    @pytest.mark.usefixtures("registry")
+    def test_misconfiguration_surfaces_on_first_use(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Deferred, not discarded: the same error, raised at the first request."""
+        for name in REQUIRED_ENV:
+            monkeypatch.delenv(name, raising=False)
+
+        from hermes_agentgateway_provider import register
+
+        profile = register()
+        with pytest.raises(ConfigurationError) as exc:
+            profile.build_api_kwargs_extras()
+        assert "AGENTGATEWAY_CLIENT_ID" in str(exc.value)
+
+    @pytest.mark.usefixtures("registry")
+    def test_configuration_is_read_at_first_use_not_at_registration(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Config set *after* registration must still be picked up.
+
+        This is the exact ordering Hermes produces: discovery first, `.env` second.
+        """
+        for name in REQUIRED_ENV:
+            monkeypatch.delenv(name, raising=False)
+
+        from hermes_agentgateway_provider import register
+
+        profile = register()  # nothing configured yet
+
+        # Now the environment arrives, as loading .env would provide it.
+        monkeypatch.setenv("AGENTGATEWAY_CLIENT_ID", "example-client-id")
+        monkeypatch.setenv("AGENTGATEWAY_CLIENT_SECRET", CLIENT_SECRET)
+        monkeypatch.setenv("AGENTGATEWAY_TOKEN_URL", TOKEN_URL)
+        monkeypatch.setenv("AGENTGATEWAY_BASE_URL", BASE_URL)
+
+        with respx.mock:
+            ok_token_route()
+            _, top_level = profile.build_api_kwargs_extras()
+
+        assert top_level["extra_headers"]["Authorization"] == f"Bearer {OPAQUE_TOKEN}"
+
+    @pytest.mark.usefixtures("registry")
+    def test_double_checked_lock_does_not_configure_twice(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Cover the second check of the double-checked lock deterministically.
+
+        A real thread race cannot be scheduled reliably, so this simulates the
+        losing thread: the delegate appears while the lock is being acquired, and the
+        second check must return it rather than building another one.
+        """
+        for name, value in (
+            ("AGENTGATEWAY_CLIENT_ID", "example-client-id"),
+            ("AGENTGATEWAY_CLIENT_SECRET", CLIENT_SECRET),
+            ("AGENTGATEWAY_TOKEN_URL", TOKEN_URL),
+            ("AGENTGATEWAY_BASE_URL", BASE_URL),
+        ):
+            monkeypatch.setenv(name, value)
+
+        from hermes_agentgateway_provider.profile import LazyTokenSource
+
+        source = LazyTokenSource()
+        already_built = ClientCredentialsTokenSource(make_config())
+
+        class WinnerFinishesFirst:
+            """A lock that populates the delegate as it is acquired."""
+
+            def __enter__(self) -> None:
+                source._delegate = already_built
+
+            def __exit__(self, *_exc: object) -> None:
+                return None
+
+        monkeypatch.setattr(source, "_lock", WinnerFinishesFirst())
+        assert source._ensure() is already_built
+
+    @pytest.mark.usefixtures("registry")
+    def test_configuration_is_loaded_only_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The deferred load is cached, so it is not re-parsed per request."""
+        monkeypatch.setenv("AGENTGATEWAY_CLIENT_ID", "example-client-id")
+        monkeypatch.setenv("AGENTGATEWAY_CLIENT_SECRET", CLIENT_SECRET)
+        monkeypatch.setenv("AGENTGATEWAY_TOKEN_URL", TOKEN_URL)
+        monkeypatch.setenv("AGENTGATEWAY_BASE_URL", BASE_URL)
+
+        from hermes_agentgateway_provider import register
+
+        profile = register()
+        with respx.mock:
+            route = ok_token_route()
+            profile.build_api_kwargs_extras()
+            profile.build_api_kwargs_extras()
+            assert route.call_count == 1, "token should be cached across requests"

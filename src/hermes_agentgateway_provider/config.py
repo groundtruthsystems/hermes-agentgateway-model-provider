@@ -11,9 +11,11 @@ host process.
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from urllib.parse import urlparse
 
 from .errors import ConfigurationError
@@ -27,6 +29,7 @@ ENV_REFRESH_BUFFER = "AGENTGATEWAY_REFRESH_BUFFER"
 ENV_TOKEN_TIMEOUT = "AGENTGATEWAY_TOKEN_TIMEOUT"  # noqa: S105
 ENV_MAX_RETRIES = "AGENTGATEWAY_MAX_RETRIES"
 ENV_DEFAULT_EXPIRY = "AGENTGATEWAY_DEFAULT_EXPIRY"
+ENV_EXTRA_HEADERS = "AGENTGATEWAY_EXTRA_HEADERS"
 
 DEFAULT_REFRESH_BUFFER = 60.0
 DEFAULT_TIMEOUT = 30.0
@@ -91,6 +94,60 @@ def _number(
     return value
 
 
+# Headers an operator must never be able to set, because the provider owns them.
+_RESERVED_HEADERS = frozenset({"authorization"})
+
+
+def _extra_headers(env: Mapping[str, str], name: str) -> Mapping[str, str]:
+    """Parse an optional JSON object of additional request headers.
+
+    Some gateways require a tenant or routing header alongside the bearer token —
+    an agentgateway deployment may answer ``403 authorization failed`` without one,
+    even when the token itself is valid. Rather than hardcode any particular
+    vendor's header, this keeps it operator-configurable.
+
+    Raises:
+        ConfigurationError: If the value is not a JSON object of strings, or tries
+            to set a header the provider owns.
+    """
+    raw = (env.get(name) or "").strip()
+    if not raw:
+        return MappingProxyType({})
+
+    try:
+        parsed = json.loads(raw)
+    except ValueError as exc:
+        msg = (
+            f"{name} must be a JSON object of header name/value pairs, "
+            f'for example {{"x-org": "2"}}. Set {name} to valid JSON or unset it.'
+        )
+        raise ConfigurationError(msg) from exc
+
+    if not isinstance(parsed, dict):
+        msg = (
+            f"{name} must be a JSON *object* of header name/value pairs, "
+            f'for example {{"x-org": "2"}}.'
+        )
+        raise ConfigurationError(msg)
+
+    headers: dict[str, str] = {}
+    for key, value in parsed.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            msg = (
+                f"{name} must map string header names to string values; "
+                f"got {type(key).__name__} -> {type(value).__name__}."
+            )
+            raise ConfigurationError(msg)
+        if key.strip().lower() in _RESERVED_HEADERS:
+            msg = (
+                f"{name} must not set {key!r} — this provider supplies that header "
+                f"from the OAuth access token. Remove {key!r} from {name}."
+            )
+            raise ConfigurationError(msg)
+        headers[key] = value
+    return MappingProxyType(headers)
+
+
 @dataclass(frozen=True)
 class OAuthProviderConfig:
     """Validated configuration for the client-credentials exchange.
@@ -108,6 +165,9 @@ class OAuthProviderConfig:
     timeout: float = DEFAULT_TIMEOUT
     max_retries: int = DEFAULT_MAX_RETRIES
     default_expiry: float = DEFAULT_EXPIRY
+    extra_headers: Mapping[str, str] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> OAuthProviderConfig:
@@ -149,4 +209,7 @@ class OAuthProviderConfig:
             default_expiry=_number(
                 source, ENV_DEFAULT_EXPIRY, DEFAULT_EXPIRY, minimum=0.001
             ),
+            # Some gateways require a tenant/routing header next to the bearer
+            # token; kept generic rather than hardcoding any vendor's header.
+            extra_headers=_extra_headers(source, ENV_EXTRA_HEADERS),
         )

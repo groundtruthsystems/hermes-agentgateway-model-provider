@@ -48,7 +48,38 @@ Phase 2).
 | ID | Requirement |
 |---|---|
 | **FR-1** | Register the profile via `register_provider()` at module import — the only import-time side effect. Declare `api_mode: chat_completions`. Ship `plugin.yaml` with `name`, `kind: model-provider`, `version`, `description`, `author`. |
-| **FR-2** | Validate all configuration at load: required values present, numeric values parseable and positive, and the token URL scheme **must be HTTPS**. A non-HTTPS token URL is rejected outright, not warned about — it would transmit a client secret in plaintext. Failure must occur before the first inference request. |
+| **FR-2** | Validate all configuration: required values present, numeric values parseable and positive, and both URL schemes **must be HTTPS**. A non-HTTPS URL is rejected outright, not warned about — it would transmit a client secret or access token in plaintext. **Amended 2026-08-04:** validation happens on **first use**, not at import. See below. |
+
+### FR-2 amendment — validation must be deferred, not eager
+
+Found by testing against a live Hermes Agent v0.20.0, and it is the difference between
+the plugin working and silently not existing.
+
+Hermes runs provider discovery **before** `$HERMES_HOME/.env` is loaded into the
+environment. A plugin that reads configuration at import time therefore sees an empty
+environment and raises; `_import_plugin_dir` catches that, logs a warning, and **drops the
+plugin**. The result is that a perfectly configured provider never appears at all.
+
+Measured: with `.env` loaded before discovery, `list_providers()` returns 38 and
+`agentgateway` is present. With discovery first — which is what the `hermes` CLI does —
+it returns 37 and the provider is absent, with only a warning in the log.
+
+The original FR-2 wording ("failure must occur before the first inference request") is
+therefore unachievable: the plugin's import happens before the configuration exists.
+Hermes' own bundled providers avoid this by declaring static fields and resolving
+credentials later.
+
+**Resolution.** `register()` no longer validates. It registers a profile wired to a
+`LazyTokenSource` that loads and validates configuration on the first `bearer_token()`
+call, under a lock, and caches it. The same `ConfigurationError` messages are raised —
+just at first request rather than at import. The provider is therefore always visible to
+`hermes doctor` and the model picker, which is what lets an operator *diagnose* a
+misconfiguration instead of wondering where the provider went.
+
+Confirmed end to end: `hermes doctor` reports
+`✗ agentgateway (OAuth) (invalid API key)` followed by
+`Check AGENTGATEWAY_CLIENT_SECRET in .env` — Hermes derives that hint from the `env_vars`
+declaration, so the placeholder-credential decision pays off here too.
 | **FR-3** | Exchange credentials for a token: `POST <token_url>` with form-encoded body `grant_type=client_credentials`, `client_id`, `client_secret`. Parse `access_token` from the JSON response. |
 | **FR-4** | Resolve expiry in strict priority order: (1) `expires_in` from the token response; (2) the `exp` claim of an unverified JWT decode; (3) `AGENTGATEWAY_DEFAULT_EXPIRY`. An opaque (non-JWT) token must **not** be treated as expired — that defect causes a token fetch on every request. |
 | **FR-5** | Cache the token and its resolved expiry in memory. Treat it as stale once `now >= expiry - refresh_buffer` and refresh before use. |

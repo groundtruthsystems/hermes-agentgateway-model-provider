@@ -133,6 +133,7 @@ convention = "pep257"
   "D101",   # nor on a test class used purely to group cases
   "D102",   # nor on a test method whose name already states the case
   "ANN401", # Any is acceptable in test helpers
+  "SLF001", # tests may reach into private state to cover a race branch
 ]
 # Deliberately NOT ignored in tests: S105/S106 (hardcoded credentials). A real
 # credential pasted into a test is exactly the disclosure NFR-8 guards against,
@@ -185,4 +186,6 @@ exclude_lines = [
   "pragma: no cover",
   "if TYPE_CHECKING:",
   "raise NotImplementedError",
+  # Protocol method bodies are never executed; the ellipsis IS the body.
+  "^\\s*\\.\\.\\.$",
 ]

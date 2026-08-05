@@ -126,6 +126,14 @@ class ClientCredentialsTokenSource:
         self._lock = threading.Lock()
         self._cached: _CachedToken | None = None
 
+    def extra_headers(self) -> Mapping[str, str]:
+        """Return the operator-configured additional request headers.
+
+        Lives here so the profile has a single collaborator to ask, and so the
+        lazy and eager sources present the same surface.
+        """
+        return self._config.extra_headers
+
     @property
     def expires_at(self) -> float | None:
         """Wall-clock expiry of the cached token, or ``None`` if none is held."""

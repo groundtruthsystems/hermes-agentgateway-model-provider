@@ -9,6 +9,8 @@ Every URL here uses a reserved example domain (NFR-8).
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from hermes_agentgateway_provider.config import OAuthProviderConfig
@@ -198,3 +200,66 @@ class TestEnvironmentSource:
         for key, value in REQUIRED.items():
             monkeypatch.setenv(key, value)
         assert OAuthProviderConfig.from_env().client_id == CLIENT_ID
+
+
+class TestExtraHeaders:
+    """Operator-configurable headers sent alongside the bearer token.
+
+    Motivated by a live finding: a tenant-scoped agentgateway answers
+    `403 authorization failed` when a routing header is absent, even though the
+    access token itself is valid. Kept generic rather than hardcoding any vendor's
+    header name.
+    """
+
+    def test_defaults_to_no_extra_headers(self) -> None:
+        assert dict(OAuthProviderConfig.from_env(env()).extra_headers) == {}
+
+    def test_parses_a_json_object(self) -> None:
+        cfg = OAuthProviderConfig.from_env(
+            env(AGENTGATEWAY_EXTRA_HEADERS='{"x-org": "2"}')
+        )
+        assert dict(cfg.extra_headers) == {"x-org": "2"}
+
+    def test_parses_multiple_headers(self) -> None:
+        cfg = OAuthProviderConfig.from_env(
+            env(AGENTGATEWAY_EXTRA_HEADERS='{"x-org": "2", "x-tenant": "acme"}')
+        )
+        assert dict(cfg.extra_headers) == {"x-org": "2", "x-tenant": "acme"}
+
+    @pytest.mark.parametrize("blank", ["", "   "])
+    def test_blank_is_treated_as_absent(self, blank: str) -> None:
+        cfg = OAuthProviderConfig.from_env(env(AGENTGATEWAY_EXTRA_HEADERS=blank))
+        assert dict(cfg.extra_headers) == {}
+
+    def test_invalid_json_is_rejected(self) -> None:
+        with pytest.raises(ConfigurationError) as exc:
+            OAuthProviderConfig.from_env(env(AGENTGATEWAY_EXTRA_HEADERS="x-org: 2"))
+        assert "AGENTGATEWAY_EXTRA_HEADERS" in str(exc.value)
+
+    @pytest.mark.parametrize("not_object", ['["x-org"]', '"x-org"', "42"])
+    def test_non_object_json_is_rejected(self, not_object: str) -> None:
+        with pytest.raises(ConfigurationError) as exc:
+            OAuthProviderConfig.from_env(env(AGENTGATEWAY_EXTRA_HEADERS=not_object))
+        assert "object" in str(exc.value)
+
+    @pytest.mark.parametrize("bad", ['{"x-org": 2}', '{"1": {"a": "b"}}'])
+    def test_non_string_values_are_rejected(self, bad: str) -> None:
+        with pytest.raises(ConfigurationError):
+            OAuthProviderConfig.from_env(env(AGENTGATEWAY_EXTRA_HEADERS=bad))
+
+    @pytest.mark.parametrize("key", ["Authorization", "authorization", "AUTHORIZATION"])
+    def test_authorization_cannot_be_overridden(self, key: str) -> None:
+        """The provider owns that header; letting config set it would break auth."""
+        with pytest.raises(ConfigurationError) as exc:
+            OAuthProviderConfig.from_env(
+                env(AGENTGATEWAY_EXTRA_HEADERS=json.dumps({key: "Bearer nope"}))
+            )
+        assert key in str(exc.value)
+
+    def test_headers_mapping_is_read_only(self) -> None:
+        """Frozen config should not hand out a mutable mapping."""
+        cfg = OAuthProviderConfig.from_env(
+            env(AGENTGATEWAY_EXTRA_HEADERS='{"x-org": "2"}')
+        )
+        with pytest.raises(TypeError):
+            cfg.extra_headers["x-org"] = "3"  # type: ignore[index]

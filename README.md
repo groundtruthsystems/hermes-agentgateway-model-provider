@@ -81,6 +81,7 @@ environment. **Never** put the secret in `config.yaml`, which is not a secret st
 | `AGENTGATEWAY_TOKEN_TIMEOUT` | no | `30` | Timeout for the token request, in seconds |
 | `AGENTGATEWAY_MAX_RETRIES` | no | `3` | Extra attempts on a transient token failure |
 | `AGENTGATEWAY_DEFAULT_EXPIRY` | no | `300` | Assumed token lifetime when the IdP reports none |
+| `AGENTGATEWAY_EXTRA_HEADERS` | no | `{}` | JSON object of extra headers sent with every request. Required by tenant-scoped gateways — see below. |
 
 ```bash
 # ~/.hermes/.env
@@ -89,6 +90,20 @@ AGENTGATEWAY_CLIENT_SECRET=your-client-secret
 AGENTGATEWAY_TOKEN_URL=https://idp.example.com/oauth2/token
 AGENTGATEWAY_BASE_URL=https://gateway.example.com/v1
 ```
+
+### Tenant-scoped gateways
+
+If your gateway routes by tenant, the bearer token alone is not enough: it will answer
+`403 authorization failed` even though the token is valid. Supply the routing header it
+expects as a JSON object:
+
+```bash
+AGENTGATEWAY_EXTRA_HEADERS={"x-org": "2"}
+```
+
+These headers are sent on **both** the inference and the model-catalog requests. The
+header name is entirely yours to choose — the plugin hardcodes nothing vendor-specific.
+`Authorization` is rejected here, because the provider supplies it from the access token.
 
 Then select the provider in `~/.hermes/config.yaml`:
 
@@ -135,8 +150,14 @@ prompt.
 
 ## How it works
 
-1. On load, configuration is read and validated. Anything missing or non-HTTPS fails
-   immediately — you learn at startup, not from a confusing `401` on your first message.
+1. On the first request, configuration is read and validated once, then cached. Anything
+   missing or non-HTTPS fails with a message naming the variable and the fix.
+
+   Validation is deliberately *not* done at plugin-load time. Hermes discovers provider
+   plugins before `$HERMES_HOME/.env` is loaded, so a plugin that validated at import
+   would raise, be dropped with only a log warning, and never appear at all — even when
+   correctly configured. Deferring means the provider is always visible to `hermes doctor`
+   so you can actually diagnose it.
 2. On each request, Hermes asks the provider for its extra API kwargs. The plugin
    returns the current access token as a per-request
    `extra_headers: {"Authorization": "Bearer ..."}`.
@@ -185,9 +206,20 @@ so plaintext is refused rather than warned about. Use `https://`. This includes 
 development — there is deliberately no `localhost` exemption.
 
 **`ConfigurationError: AGENTGATEWAY_... is not set or is empty`**
-The named variable is missing from Hermes' environment. Check `$HERMES_HOME/.env`, and
-remember that Hermes clears `PYTHONPATH`/`PYTHONHOME` — a variable exported only in
-your shell may not reach it.
+The named variable is missing from Hermes' environment. Check `$HERMES_HOME/.env`. Note
+this surfaces on the first request rather than at startup — see *How it works* for why.
+`hermes doctor` triggers it too, so it is the quickest way to check.
+
+**`hermes doctor` shows `✗ agentgateway (OAuth) (invalid API key)`**
+Hermes reached the provider but the token exchange failed. Its hint names
+`AGENTGATEWAY_CLIENT_SECRET` because that is what the provider advertises, but the cause
+may be any of the four required values. Check the secret first, then the token URL.
+
+**The provider does not appear in `hermes doctor` at all**
+Step 2 of Install was skipped — the drop-in directory is what registers a model provider.
+Confirm `$HERMES_HOME/plugins/model-providers/agentgateway/__init__.py` exists. If it does,
+look for a `Failed to load user provider plugin agentgateway` line in the output, which
+names the underlying error.
 
 **`ConfigurationError: this plugin must be loaded by Hermes Agent`**
 The package was imported outside the host process. Install it into the environment
@@ -209,6 +241,12 @@ OAuth 2.0 token endpoint.
 **`TokenExchangeError: ... contained no usable access_token`**
 The endpoint answered but returned no `access_token`. Confirm it implements the
 client-credentials grant.
+
+**`403 authorization failed` from the gateway, with the token exchange succeeding**
+The token is valid but the gateway wants more than a bearer token — almost always a
+tenant or routing header. Set `AGENTGATEWAY_EXTRA_HEADERS` (see *Tenant-scoped gateways*).
+A quick way to confirm: the catalog request fails the same way, so `hermes doctor` and an
+empty model picker usually appear together.
 
 **A `401` from the gateway, with the token exchange succeeding**
 The token is being issued but rejected. Check clock skew on the Hermes host, whether

@@ -31,7 +31,10 @@ assumed.
 from __future__ import annotations
 
 import logging
-from typing import Any
+import os
+import threading
+from collections.abc import Mapping
+from typing import Any, Protocol
 
 import httpx
 from providers import register_provider
@@ -52,12 +55,28 @@ _COLLIDING_OVERRIDE_KEYS = ("extra_headers", "authorization")
 CATALOG_TIMEOUT_SECONDS = 8.0
 
 
+class TokenSource(Protocol):
+    """What the profile needs from a token source.
+
+    A protocol rather than a concrete class so the profile is indifferent to
+    whether configuration was eager (tests) or deferred (production).
+    """
+
+    def bearer_token(self) -> str:
+        """Return a currently-valid access token."""
+        ...
+
+    def extra_headers(self) -> Mapping[str, str]:
+        """Return operator-configured headers to send alongside the token."""
+        ...
+
+
 class AgentGatewayOAuthProfile(ProviderProfile):
     """Provider profile that authenticates with an OAuth 2.0 access token."""
 
     def __init__(
         self,
-        token_source: ClientCredentialsTokenSource,
+        token_source: TokenSource,
         **profile_fields: Any,
     ) -> None:
         """Build the profile around *token_source*."""
@@ -86,7 +105,13 @@ class AgentGatewayOAuthProfile(ProviderProfile):
         """
         self._reject_colliding_overrides(context.get("request_overrides"))
         token = self._token_source.bearer_token()
-        return {}, {"extra_headers": {"Authorization": f"Bearer {token}"}}
+        # Operator headers first, so Authorization cannot be displaced by them
+        # (config already rejects that key, this is belt and braces).
+        headers = {
+            **self._token_source.extra_headers(),
+            "Authorization": f"Bearer {token}",
+        }
+        return {}, {"extra_headers": headers}
 
     def _reject_colliding_overrides(self, overrides: object) -> None:
         """Fail loudly if an override would displace the credential.
@@ -135,14 +160,13 @@ class AgentGatewayOAuthProfile(ProviderProfile):
 
         try:
             token = self._token_source.bearer_token()
+            headers = {
+                **self._token_source.extra_headers(),
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json",
+            }
             with httpx.Client(timeout=timeout) as client:
-                response = client.get(
-                    url,
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Accept": "application/json",
-                    },
-                )
+                response = client.get(url, headers=headers)
             response.raise_for_status()
             payload = response.json()
         except (AgentGatewayProviderError, httpx.HTTPError, ValueError) as exc:
@@ -159,11 +183,68 @@ class AgentGatewayOAuthProfile(ProviderProfile):
         ]
 
 
+class LazyTokenSource:
+    """Defers configuration until the first token is actually needed.
+
+    **Why this exists.** Hermes Agent runs provider discovery *before*
+    ``$HERMES_HOME/.env`` has been loaded into the environment. Reading
+    configuration at import time therefore sees an empty environment, the plugin
+    raises, and ``_import_plugin_dir`` logs a warning and drops it — so the
+    provider never appears at all, even when ``.env`` is perfectly correct.
+    Verified against Hermes Agent v0.20.0: loading ``.env`` before discovery yields
+    38 providers, letting discovery run first yields 37.
+
+    Hermes' bundled providers sidestep this by declaring static fields and letting
+    credentials resolve later. This class does the same for configuration: the
+    profile registers unconditionally, and configuration is loaded and validated on
+    first use. Misconfiguration then surfaces as a clear error on the first request
+    rather than making the provider vanish.
+    """
+
+    def __init__(self, env: Mapping[str, str] | None = None) -> None:
+        """Build a source that will configure itself on first use."""
+        self._env = env
+        self._lock = threading.Lock()
+        self._delegate: ClientCredentialsTokenSource | None = None
+
+    def _ensure(self) -> ClientCredentialsTokenSource:
+        """Return the configured token source, building it once on demand."""
+        delegate = self._delegate
+        if delegate is not None:
+            return delegate
+        with self._lock:
+            if self._delegate is None:
+                config = OAuthProviderConfig.from_env(self._env)
+                self._delegate = ClientCredentialsTokenSource(config, env=os.environ)
+            return self._delegate
+
+    def bearer_token(self) -> str:
+        """Return a valid access token, configuring on the first call.
+
+        Raises:
+            ConfigurationError: If the environment is incomplete or invalid.
+            TokenExchangeError: If a token could not be obtained.
+        """
+        return self._ensure().bearer_token()
+
+    def extra_headers(self) -> Mapping[str, str]:
+        """Return the operator-configured headers, configuring on first use."""
+        return self._ensure().extra_headers()
+
+
 def build_profile(
-    config: OAuthProviderConfig,
-    token_source: ClientCredentialsTokenSource,
+    token_source: TokenSource,
+    *,
+    base_url: str = "",
 ) -> AgentGatewayOAuthProfile:
-    """Build the profile for *config*, wired to *token_source*."""
+    """Build the profile wired to *token_source*.
+
+    *base_url* is only a display/default value. It is deliberately **not**
+    validated here, because this runs before ``.env`` is available; the real
+    validation happens when configuration is loaded on first use. Hermes also
+    resolves the user's base URL itself through the trailing ``*_BASE_URL`` entry in
+    ``env_vars`` and passes it per request.
+    """
     return AgentGatewayOAuthProfile(
         token_source,
         name=PROVIDER_NAME,
@@ -174,7 +255,7 @@ def build_profile(
         # The secret satisfies Hermes' credential resolution, doctor, and setup
         # wizard. The trailing *_BASE_URL entry is the documented user override.
         env_vars=(ENV_CLIENT_SECRET, ENV_BASE_URL),
-        base_url=config.base_url,
+        base_url=base_url,
         auth_type="api_key",
         # Never a static Authorization here: it is evaluated once and would
         # freeze a rotating token.
@@ -183,16 +264,18 @@ def build_profile(
 
 
 def register() -> AgentGatewayOAuthProfile:
-    """Load configuration, build the profile, and register it with the host.
+    """Build the profile and register it with the host.
 
-    Raises:
-        ConfigurationError: If the environment is incomplete or invalid. Failing
-            here means an operator learns at load time rather than from a
-            confusing ``401`` on their first message.
+    Registration deliberately does **not** validate configuration — see
+    :class:`LazyTokenSource`. Hermes discovers plugins before ``.env`` is loaded, so
+    validating here would make a correctly-configured provider disappear.
+    Configuration errors surface on the first request instead, with the same
+    messages.
     """
-    config = OAuthProviderConfig.from_env()
-    token_source = ClientCredentialsTokenSource(config)
-    profile = build_profile(config, token_source)
+    profile = build_profile(
+        LazyTokenSource(),
+        base_url=(os.environ.get(ENV_BASE_URL) or "").strip(),
+    )
     register_provider(profile)
-    logger.debug("registered provider %r for %s", profile.name, config.base_url)
+    logger.debug("registered provider %r (configuration deferred)", profile.name)
     return profile
