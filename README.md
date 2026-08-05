@@ -117,25 +117,38 @@ The provider also answers to the aliases `agentgateway-oauth` and `agw`.
 
 ## Verify it works
 
+> **`hermes doctor` cannot verify this provider, and will always show `✗`.** Its health
+> check probes `<base_url>/models` itself using the resolved `api_key` — which for this
+> provider is the OAuth *client secret*, not an access token — so the gateway answers
+> `401` and doctor prints `(invalid API key)`. It never calls the provider's
+> `fetch_models`. Confirmed against Hermes Agent v0.20.0 (`hermes_cli/doctor.py`). A red
+> line there does **not** mean your configuration is wrong.
+
+Use the bundled verification script instead. Run it with the interpreter Hermes uses, so
+it reads the same `.env` and dependencies:
+
 ```bash
-hermes doctor
+~/.hermes/hermes-agent/venv/bin/python scripts/verify_provider.py
 ```
 
-Look for a line naming the provider by its display name:
+It validates configuration, exchanges a real access token, and fetches the model catalog,
+printing only metadata — never a credential or token. Add `--model NAME` to send a real
+chat completion too:
 
-```
-✓ agentgateway (OAuth)
-```
-
-`doctor` performs a real token exchange, so this line is a genuine end-to-end check of
-your client ID, secret, and token URL. A failure shows the reason inline and never
-includes a credential — for example, an unresolvable token host appears as:
-
-```
-⚠ agentgateway (OAuth) ([Errno -5] No address associated with hostname)
+```bash
+~/.hermes/hermes-agent/venv/bin/python scripts/verify_provider.py --model custom/gpt-4o-mini
 ```
 
-You can also confirm both installation steps landed:
+Expected output ends with `All checks passed.` and exit code `0`.
+
+You can also confirm the provider is registered, which is what actually matters:
+
+```bash
+cd ~/.hermes/hermes-agent && venv/bin/python -c \
+  "from providers import get_provider_profile as g; print(g('agentgateway'))"
+```
+
+And that both install steps landed:
 
 ```bash
 hermes plugins list | grep agentgateway   # expect rows for 'user' and 'entrypoint'
@@ -143,10 +156,6 @@ hermes plugins list | grep agentgateway   # expect rows for 'user' and 'entrypoi
 
 Then start a session and send a message; a normal reply means the token exchange,
 caching, and bearer injection are all working.
-
-To confirm refresh behaviour, keep a session open past your token's lifetime and send
-another message. It should answer without any interruption or re-authentication
-prompt.
 
 ## How it works
 
@@ -190,6 +199,10 @@ Stated plainly, because each one can surprise you in production.
   unauthenticated. Hermes applies those overrides after this plugin contributes its
   header, and does not pass them to the plugin, so this cannot be detected for you.
   Do not set them for this provider.
+- **`hermes doctor` always reports this provider as failed.** It probes the gateway with
+  the raw client secret rather than an exchanged token, and never calls the provider's own
+  catalog method. Use `scripts/verify_provider.py` instead. This is an upstream limitation,
+  not a misconfiguration.
 - **The token cache is per process.** N Hermes processes means N token exchanges per
   lifetime. Worth mentioning to whoever sizes your IdP's rate limits.
 - **No OAuth `scope` or `audience` parameter.** If your IdP requires either, this
