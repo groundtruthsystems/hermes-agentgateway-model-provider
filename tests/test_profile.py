@@ -364,6 +364,144 @@ class TestFetchModels:
         assert other.called
 
 
+class TestModelDiscovery:
+    """fetch_models merges configured ids with the live catalog, minus wildcards.
+
+    Motivated by a live finding: the gateway advertises only `bedrock/*`,
+    `gemini/*`, `custom/*`, none of which is a callable model id.
+    """
+
+    @respx.mock
+    def test_wildcards_are_filtered_out_of_the_live_catalog(
+        self, registry: hermes_stub.Registry, clock: FakeClock, sleeper: RecordingSleep
+    ) -> None:
+        """Showing an uncallable id in a picker is worse than showing nothing."""
+        ok_token_route()
+        respx.get(f"{BASE_URL}/models").mock(
+            return_value=httpx.Response(
+                200,
+                json={"data": [{"id": "bedrock/*"}, {"id": "real-model"}, {"id": "*"}]},
+            )
+        )
+        profile = build_profile(registry, clock, sleeper)
+        assert profile.fetch_models() == ["real-model"]
+
+    @respx.mock
+    def test_configured_models_come_first_then_live_entries(
+        self, registry: hermes_stub.Registry, clock: FakeClock, sleeper: RecordingSleep
+    ) -> None:
+        ok_token_route()
+        respx.get(f"{BASE_URL}/models").mock(
+            return_value=httpx.Response(200, json={"data": [{"id": "live-one"}]})
+        )
+        profile = build_profile(
+            registry, clock, sleeper, models=("custom/mine", "custom/other")
+        )
+        assert profile.fetch_models() == ["custom/mine", "custom/other", "live-one"]
+
+    @respx.mock
+    def test_a_model_in_both_places_is_not_duplicated(
+        self, registry: hermes_stub.Registry, clock: FakeClock, sleeper: RecordingSleep
+    ) -> None:
+        ok_token_route()
+        respx.get(f"{BASE_URL}/models").mock(
+            return_value=httpx.Response(200, json={"data": [{"id": "shared"}]})
+        )
+        profile = build_profile(registry, clock, sleeper, models=("shared",))
+        assert profile.fetch_models() == ["shared"]
+
+    @respx.mock
+    def test_configured_models_survive_a_catalog_failure(
+        self, registry: hermes_stub.Registry, clock: FakeClock, sleeper: RecordingSleep
+    ) -> None:
+        """The whole point of a fallback: the gateway being down must not hide them."""
+        ok_token_route()
+        respx.get(f"{BASE_URL}/models").mock(return_value=httpx.Response(503))
+        profile = build_profile(registry, clock, sleeper, models=("custom/mine",))
+        assert profile.fetch_models() == ["custom/mine"]
+
+    @respx.mock
+    def test_configured_models_survive_a_token_failure(
+        self, registry: hermes_stub.Registry, clock: FakeClock, sleeper: RecordingSleep
+    ) -> None:
+        """No token means no catalog, but the configured list is still valid."""
+        respx.post(TOKEN_URL).mock(return_value=httpx.Response(401, text="nope"))
+        profile = build_profile(
+            registry, clock, sleeper, models=("custom/mine",), max_retries=0
+        )
+        assert profile.fetch_models() == ["custom/mine"]
+
+    @respx.mock
+    def test_returns_none_when_a_wildcard_only_catalog_and_no_configuration(
+        self, registry: hermes_stub.Registry, clock: FakeClock, sleeper: RecordingSleep
+    ) -> None:
+        """Exactly the state before this feature: nothing usable to offer."""
+        ok_token_route()
+        respx.get(f"{BASE_URL}/models").mock(
+            return_value=httpx.Response(
+                200, json={"data": [{"id": "bedrock/*"}, {"id": "custom/*"}]}
+            )
+        )
+        assert build_profile(registry, clock, sleeper).fetch_models() is None
+
+    @respx.mock
+    @pytest.mark.usefixtures("registry")
+    def test_registration_publishes_configured_models_as_fallback(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Best-effort: helps when the environment is already present at load."""
+        for name, value in (
+            ("AGENTGATEWAY_CLIENT_ID", "example-client-id"),
+            ("AGENTGATEWAY_CLIENT_SECRET", CLIENT_SECRET),
+            ("AGENTGATEWAY_TOKEN_URL", TOKEN_URL),
+            ("AGENTGATEWAY_BASE_URL", BASE_URL),
+            ("AGENTGATEWAY_MODELS", "custom/a,custom/b"),
+        ):
+            monkeypatch.setenv(name, value)
+
+        from hermes_agentgateway_provider import register
+
+        assert register().fallback_models == ("custom/a", "custom/b")
+
+
+class TestLazyModelResolution:
+    """Model resolution on the deferred-configuration path."""
+
+    @pytest.mark.usefixtures("registry")
+    def test_fetch_models_returns_none_when_unconfigured_rather_than_raising(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A picker refresh must never explode on a misconfigured provider."""
+        for name in REQUIRED_ENV:
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv("AGENTGATEWAY_MODELS", raising=False)
+
+        from hermes_agentgateway_provider import register
+
+        profile = register()
+        assert profile.fetch_models() is None
+
+    @pytest.mark.usefixtures("registry")
+    def test_lazy_source_exposes_configured_models_after_env_arrives(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Mirrors Hermes' real ordering: register first, .env second."""
+        for name in REQUIRED_ENV:
+            monkeypatch.delenv(name, raising=False)
+
+        from hermes_agentgateway_provider.profile import LazyTokenSource
+
+        source = LazyTokenSource()
+
+        monkeypatch.setenv("AGENTGATEWAY_CLIENT_ID", "example-client-id")
+        monkeypatch.setenv("AGENTGATEWAY_CLIENT_SECRET", CLIENT_SECRET)
+        monkeypatch.setenv("AGENTGATEWAY_TOKEN_URL", TOKEN_URL)
+        monkeypatch.setenv("AGENTGATEWAY_BASE_URL", BASE_URL)
+        monkeypatch.setenv("AGENTGATEWAY_MODELS", "custom/x,custom/y")
+
+        assert source.models() == ("custom/x", "custom/y")
+
+
 class TestRegistration:
     def test_importing_the_package_registers_exactly_one_profile(
         self, registry: hermes_stub.Registry, monkeypatch: pytest.MonkeyPatch

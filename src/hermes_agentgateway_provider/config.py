@@ -30,6 +30,7 @@ ENV_TOKEN_TIMEOUT = "AGENTGATEWAY_TOKEN_TIMEOUT"  # noqa: S105
 ENV_MAX_RETRIES = "AGENTGATEWAY_MAX_RETRIES"
 ENV_DEFAULT_EXPIRY = "AGENTGATEWAY_DEFAULT_EXPIRY"
 ENV_EXTRA_HEADERS = "AGENTGATEWAY_EXTRA_HEADERS"
+ENV_MODELS = "AGENTGATEWAY_MODELS"
 
 DEFAULT_REFRESH_BUFFER = 60.0
 DEFAULT_TIMEOUT = 30.0
@@ -174,6 +175,27 @@ def _extra_headers(env: Mapping[str, str], name: str) -> Mapping[str, str]:
     return MappingProxyType(headers)
 
 
+def parse_model_list(env: Mapping[str, str], name: str) -> tuple[str, ...]:
+    """Parse an optional comma-separated list of model identifiers.
+
+    A gateway that routes by wildcard advertises names like ``bedrock/*``, which
+    are not callable model ids. This lets an operator publish the concrete names
+    their gateway actually serves, so the model picker is usable.
+
+    Order is preserved and duplicates are dropped, because the first entry tends
+    to be the one an operator reaches for.
+    """
+    raw = (env.get(name) or "").strip()
+    if not raw:
+        return ()
+    seen: dict[str, None] = {}
+    for part in raw.split(","):
+        model = part.strip()
+        if model:
+            seen.setdefault(model, None)
+    return tuple(seen)
+
+
 @dataclass(frozen=True)
 class OAuthProviderConfig:
     """Validated configuration for the client-credentials exchange.
@@ -194,6 +216,7 @@ class OAuthProviderConfig:
     extra_headers: Mapping[str, str] = field(
         default_factory=lambda: MappingProxyType({})
     )
+    models: tuple[str, ...] = ()
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> OAuthProviderConfig:
@@ -238,4 +261,6 @@ class OAuthProviderConfig:
             # Some gateways require a tenant/routing header next to the bearer
             # token; kept generic rather than hardcoding any vendor's header.
             extra_headers=_extra_headers(source, ENV_EXTRA_HEADERS),
+            # Concrete model ids for gateways that only advertise wildcards.
+            models=parse_model_list(source, ENV_MODELS),
         )

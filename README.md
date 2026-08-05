@@ -84,6 +84,7 @@ environment. **Never** put the secret in `config.yaml`, which is not a secret st
 | `AGENTGATEWAY_MAX_RETRIES` | no | `3` | Extra attempts on a transient token failure |
 | `AGENTGATEWAY_DEFAULT_EXPIRY` | no | `300` | Assumed token lifetime when the IdP reports none |
 | `AGENTGATEWAY_EXTRA_HEADERS` | no | `{}` | JSON object of extra headers sent with every request. Required by tenant-scoped gateways — see below. |
+| `AGENTGATEWAY_MODELS` | no | — | Comma-separated concrete model ids to offer in the picker. Needed when your gateway advertises only wildcards — see below. |
 
 ```bash
 # ~/.hermes/.env
@@ -107,6 +108,43 @@ These headers are sent on **both** the inference and the model-catalog requests.
 header name is entirely yours to choose — the plugin hardcodes nothing vendor-specific.
 `Authorization` is rejected here, because the provider supplies it from the access token.
 
+### Choosing which models are available
+
+Many gateways route by prefix and advertise **wildcards** — `bedrock/*`, `gemini/*`,
+`custom/*`. Those are not callable model ids, so the plugin filters them out of the
+catalog: offering an uncallable name in a picker is worse than offering nothing.
+
+List the concrete ids your gateway actually serves:
+
+```bash
+AGENTGATEWAY_MODELS=custom/biglambda,gemini/gemini-flash-lite-latest
+```
+
+These appear first in the model picker, followed by any non-wildcard entries the
+gateway reports live. They also survive a catalog failure — if the gateway is
+unreachable, the configured list is still offered, which is the point of setting it.
+
+A concrete id is `<route-prefix>/<upstream-model-id>`, because the gateway strips the
+prefix before forwarding. `custom/gpt-4o-mini` sends `gpt-4o-mini` upstream.
+
+To switch between them in chat, define aliases in `~/.hermes/config.yaml`:
+
+```yaml
+model_aliases:
+  qwen:
+    model: custom/biglambda
+    provider: agentgateway      # REQUIRED — defaults to "custom" and would bypass this plugin
+  flash:
+    model: gemini/gemini-flash-lite-latest
+    provider: agentgateway
+```
+
+Then `/model qwen` or `/model flash`. Omit `base_url` so `AGENTGATEWAY_BASE_URL` applies.
+
+Do **not** add a `providers.agentgateway:` entry to `config.yaml` — that is the
+URL-plus-API-key mechanism for endpoint-style providers and conflicts with this
+registered provider.
+
 Then select the provider in `~/.hermes/config.yaml`:
 
 ```yaml
@@ -119,31 +157,25 @@ The provider also answers to the aliases `agentgateway-oauth` and `agw`.
 
 ## Verify it works
 
-> **`hermes doctor` cannot verify this provider, and will always show `✗`.** Its health
-> check probes `<base_url>/models` itself using the resolved `api_key` — which for this
-> provider is the OAuth *client secret*, not an access token — so the gateway answers
-> `401` and doctor prints `(invalid API key)`. It never calls the provider's
-> `fetch_models`. Confirmed against Hermes Agent v0.20.0 (`hermes_cli/doctor.py`). A red
-> line there does **not** mean your configuration is wrong. See
-> [Why your client secret appears as Hermes' API key](#why-your-client-secret-appears-as-hermes-api-key)
-> for the mechanism.
-
-Use the bundled verification script instead. Run it with the interpreter Hermes uses, so
-it reads the same `.env` and dependencies:
+The reliable check is the bundled script. Run it with the interpreter Hermes uses, so it
+reads the same `.env` and dependencies:
 
 ```bash
 ~/.hermes/hermes-agent/venv/bin/python scripts/verify_provider.py
 ```
 
-It validates configuration, exchanges a real access token, and fetches the model catalog,
-printing only metadata — never a credential or token. Add `--model NAME` to send a real
-chat completion too:
+It validates configuration, exchanges a real access token, and lists models — printing
+only metadata, never a credential. Add `--model NAME` to send a real chat completion.
+Expect `All checks passed.` and exit `0`.
+
+Best of all, prove the whole path through Hermes itself:
 
 ```bash
-~/.hermes/hermes-agent/venv/bin/python scripts/verify_provider.py --model custom/gpt-4o-mini
+hermes chat -Q --provider agentgateway -m custom/biglambda -q "Reply with exactly: OK"
 ```
 
-Expected output ends with `All checks passed.` and exit code `0`.
+A normal reply means token exchange, caching, and bearer injection all work in the real
+runtime.
 
 You can also confirm the provider is registered, which is what actually matters:
 
@@ -158,8 +190,27 @@ And that both install steps landed:
 hermes plugins list | grep agentgateway   # expect rows for 'user' and 'entrypoint'
 ```
 
-Then start a session and send a message; a normal reply means the token exchange,
-caching, and bearer injection are all working.
+### Two things `hermes doctor` gets wrong about this provider
+
+Neither indicates a real problem. Both were confirmed against Hermes Agent v0.20.0.
+
+**1. `model.provider 'agentgateway' is not a recognised provider`** — and then it lists
+`agentgateway` among the known providers, contradicting itself. The check validates the
+provider against the external models.dev catalog (`doctor.py:1051`); an out-of-tree
+provider is naturally absent, so it fails on that clause before ever consulting the
+registry it prints. Cosmetic. Runtime routing is unaffected — the `hermes chat` command
+above is the proof.
+
+You may also see `model.default '<vendor>/<model>' uses a vendor/model slug but provider
+is 'agentgateway'`. That heuristic assumes slashes imply an aggregator like OpenRouter.
+Prefixed ids are exactly right here.
+
+**2. API connectivity may show `✗ … (invalid API key)`** — this depends on your gateway.
+Doctor probes `<base_url>/models` itself with the resolved `api_key`, which for this
+provider is the OAuth *client secret* rather than a token, and it never calls the
+provider's `fetch_models`. If your gateway requires a valid JWT on `/models`, it returns
+`401` and doctor reports failure even on a perfect install. If your gateway allows
+unauthenticated or static-token access to `/models`, doctor passes.
 
 ## How it works
 
@@ -231,10 +282,11 @@ Stated plainly, because each one can surprise you in production.
   unauthenticated. Hermes applies those overrides after this plugin contributes its
   header, and does not pass them to the plugin, so this cannot be detected for you.
   Do not set them for this provider.
-- **`hermes doctor` always reports this provider as failed.** It probes the gateway with
-  the raw client secret rather than an exchanged token, and never calls the provider's own
-  catalog method. Use `scripts/verify_provider.py` instead. This is an upstream limitation,
-  not a misconfiguration.
+- **`hermes doctor` misreports this provider.** It always flags `model.provider` as
+  unrecognised (it validates against the models.dev catalog, where an out-of-tree provider
+  cannot appear), and its connectivity probe uses the raw client secret rather than an
+  exchanged token — so it fails whenever the gateway requires a valid JWT on `/models`.
+  Both are upstream limitations, not misconfiguration. Use `scripts/verify_provider.py`.
 - **The token cache is per process.** N Hermes processes means N token exchanges per
   lifetime. Worth mentioning to whoever sizes your IdP's rate limits.
 - **No OAuth `scope` or `audience` parameter.** If your IdP requires either, this

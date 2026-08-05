@@ -40,7 +40,13 @@ import httpx
 from providers import register_provider
 from providers.base import ProviderProfile
 
-from .config import ENV_BASE_URL, ENV_CLIENT_SECRET, OAuthProviderConfig
+from .config import (
+    ENV_BASE_URL,
+    ENV_CLIENT_SECRET,
+    ENV_MODELS,
+    OAuthProviderConfig,
+    parse_model_list,
+)
 from .errors import AgentGatewayProviderError, ConfigurationError
 from .tokens import ClientCredentialsTokenSource
 
@@ -68,6 +74,10 @@ class TokenSource(Protocol):
 
     def extra_headers(self) -> Mapping[str, str]:
         """Return operator-configured headers to send alongside the token."""
+        ...
+
+    def models(self) -> tuple[str, ...]:
+        """Return operator-configured concrete model ids, possibly empty."""
         ...
 
 
@@ -144,18 +154,48 @@ class AgentGatewayOAuthProfile(ProviderProfile):
         base_url: str | None = None,
         timeout: float = CATALOG_TIMEOUT_SECONDS,
     ) -> list[str] | None:
-        """List models from the gateway, authenticating with the bearer token.
+        """List usable models, combining configuration with the live catalog.
 
         The inherited implementation authenticates with ``api_key``, which for this
         provider is only a placeholder, so the catalog request would fail. Overriding
         it is what makes the model picker usable.
 
-        Returns ``None`` on any failure so the caller falls back to
-        ``fallback_models``; a catalog fetch must never break startup.
+        Three things happen here, in order of precedence:
+
+        1. Models from ``AGENTGATEWAY_MODELS`` come first — they are the operator's
+           explicit statement of what their gateway serves.
+        2. Live catalog entries are appended, minus **wildcard patterns**. A gateway
+           that routes by prefix advertises ids like ``bedrock/*``, which cannot be
+           called; showing them in a picker is worse than showing nothing.
+        3. If neither yields anything, return ``None`` so the caller falls back to
+           ``fallback_models``. A catalog fetch must never break startup.
         """
+        configured = self._configured_models()
+        live = self._live_models(base_url=base_url, timeout=timeout)
+
+        merged = list(configured)
+        for model in live:
+            if model not in merged:
+                merged.append(model)
+        return merged or None
+
+    def _configured_models(self) -> tuple[str, ...]:
+        """Return operator-configured model ids, or empty if unavailable.
+
+        Reads through the token source, so configuration is resolved lazily — this
+        may be the first thing to touch it.
+        """
+        try:
+            return self._token_source.models()
+        except AgentGatewayProviderError as exc:
+            logger.debug("configured models unavailable: %s", exc)
+            return ()
+
+    def _live_models(self, *, base_url: str | None, timeout: float) -> list[str]:
+        """Return callable model ids from the gateway catalog, or empty on failure."""
         effective_base = (base_url or self.base_url or "").rstrip("/")
         if not effective_base:
-            return None
+            return []
         url = self.models_url or f"{effective_base}/models"
 
         try:
@@ -171,15 +211,18 @@ class AgentGatewayOAuthProfile(ProviderProfile):
             payload = response.json()
         except (AgentGatewayProviderError, httpx.HTTPError, ValueError) as exc:
             logger.debug("fetch_models(%s) failed: %s", self.name, exc)
-            return None
+            return []
 
         items = payload if isinstance(payload, list) else payload.get("data", [])
         if not isinstance(items, list):
-            return None
+            return []
         return [
             item["id"]
             for item in items
-            if isinstance(item, dict) and isinstance(item.get("id"), str)
+            if isinstance(item, dict)
+            and isinstance(item.get("id"), str)
+            # Wildcard routes are not callable model ids.
+            and "*" not in item["id"]
         ]
 
 
@@ -231,11 +274,16 @@ class LazyTokenSource:
         """Return the operator-configured headers, configuring on first use."""
         return self._ensure().extra_headers()
 
+    def models(self) -> tuple[str, ...]:
+        """Return the operator-configured model ids, configuring on first use."""
+        return self._ensure().models()
+
 
 def build_profile(
     token_source: TokenSource,
     *,
     base_url: str = "",
+    fallback_models: tuple[str, ...] = (),
 ) -> AgentGatewayOAuthProfile:
     """Build the profile wired to *token_source*.
 
@@ -256,6 +304,10 @@ def build_profile(
         # wizard. The trailing *_BASE_URL entry is the documented user override.
         env_vars=(ENV_CLIENT_SECRET, ENV_BASE_URL),
         base_url=base_url,
+        # Best effort only: at registration time $HERMES_HOME/.env may not be
+        # loaded yet, so this can be empty. fetch_models() reads the configured
+        # list lazily and is the reliable path.
+        fallback_models=fallback_models,
         auth_type="api_key",
         # Never a static Authorization here: it is evaluated once and would
         # freeze a rotating token.
@@ -275,6 +327,7 @@ def register() -> AgentGatewayOAuthProfile:
     profile = build_profile(
         LazyTokenSource(),
         base_url=(os.environ.get(ENV_BASE_URL) or "").strip(),
+        fallback_models=parse_model_list(os.environ, ENV_MODELS),
     )
     register_provider(profile)
     logger.debug("registered provider %r (configuration deferred)", profile.name)

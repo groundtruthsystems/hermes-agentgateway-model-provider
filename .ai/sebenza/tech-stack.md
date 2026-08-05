@@ -233,3 +233,28 @@ bought no real security while blocking development entirely. The carve-out is de
 narrow and tested in both directions: a LAN address (`192.168.x.x`, `10.x.x.x`) is still
 rejected, as is a hostname that merely resolves to loopback, because the check is on the
 literal host rather than on resolution.
+
+### `hermes doctor` has TWO false negatives for an out-of-tree provider (2026-08-05)
+
+The first is documented above (the connectivity probe uses the resolved `api_key`, which
+for this provider is the client secret). Whether it fires depends on the gateway: if
+`/models` accepts unauthenticated or static-token access, doctor passes.
+
+The second is unconditional. `doctor.py:1051` validates `model.provider` against the
+external **models.dev** catalog; an out-of-tree provider cannot appear there, so
+`catalog_provider` is `None` and the check fails on that clause *before* consulting the
+provider registry — which it then prints in the error, listing `agentgateway` among the
+"known" providers it just rejected. Cosmetic only.
+
+Neither affects runtime. Proven end to end through the real product:
+`hermes chat -Q --provider agentgateway -m custom/biglambda -q "Reply with exactly: OK"`
+returns `OK`, exercising Hermes' own routing, our token exchange, the gateway, and the
+upstream model.
+
+### Wildcard model catalogs
+
+A gateway that routes by prefix advertises ids like `bedrock/*`, which are not callable.
+`fetch_models` filters any id containing `*`, and `AGENTGATEWAY_MODELS` lets an operator
+publish the concrete ids their gateway serves. Configured ids come first, live entries
+follow, and the configured list survives a catalog failure — otherwise a gateway outage
+would leave the picker empty even though the operator had told us what to offer.

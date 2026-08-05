@@ -134,6 +134,10 @@ class ClientCredentialsTokenSource:
         """
         return self._config.extra_headers
 
+    def models(self) -> tuple[str, ...]:
+        """Return the operator-configured concrete model ids, if any."""
+        return self._config.models
+
     @property
     def expires_at(self) -> float | None:
         """Wall-clock expiry of the cached token, or ``None`` if none is held."""
