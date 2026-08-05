@@ -42,7 +42,12 @@ jobs:
       - name: Tests and coverage
         env:
           CI: "true"
-        run: uv run pytest --cov --cov-report=term-missing
+        run: uv run pytest --cov --cov-report=term-missing --cov-report=json
+
+      - name: Enforce 100% coverage on the credential path
+        # The project-wide 80% floor lives in pyproject; this enforces the
+        # stricter per-module rule the workflow promises.
+        run: uv run python scripts/check_coverage.py
 
   build:
     name: build and inspect artifacts

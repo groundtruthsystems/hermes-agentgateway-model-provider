@@ -1,0 +1,200 @@
+"""Tests for environment-based configuration loading and validation (FR-2).
+
+Configuration must fail at load, not on the first inference request, and a
+non-HTTPS URL must be rejected outright rather than warned about — sending a
+client secret or bearer token over plaintext is not a degraded mode.
+
+Every URL here uses a reserved example domain (NFR-8).
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from hermes_agentgateway_provider.config import OAuthProviderConfig
+from hermes_agentgateway_provider.errors import ConfigurationError
+from hermes_agentgateway_provider.redaction import SecretValue
+
+CLIENT_ID = "example-client-id"
+CLIENT_SECRET = "example-client-secret"  # noqa: S105
+TOKEN_URL = "https://idp.example.com/oauth2/token"  # noqa: S105  (a URL, not a secret)
+BASE_URL = "https://gateway.example.com/v1"
+
+REQUIRED = {
+    "AGENTGATEWAY_CLIENT_ID": CLIENT_ID,
+    "AGENTGATEWAY_CLIENT_SECRET": CLIENT_SECRET,
+    "AGENTGATEWAY_TOKEN_URL": TOKEN_URL,
+    "AGENTGATEWAY_BASE_URL": BASE_URL,
+}
+
+
+def env(**overrides: str) -> dict[str, str]:
+    """Return a valid environment with the given overrides applied."""
+    return {**REQUIRED, **overrides}
+
+
+class TestRequiredValues:
+    def test_loads_a_complete_environment(self) -> None:
+        cfg = OAuthProviderConfig.from_env(env())
+        assert cfg.client_id == CLIENT_ID
+        assert cfg.client_secret.reveal() == CLIENT_SECRET
+        assert cfg.token_url == TOKEN_URL
+        assert cfg.base_url == BASE_URL
+
+    def test_secret_is_wrapped_not_stored_bare(self) -> None:
+        cfg = OAuthProviderConfig.from_env(env())
+        assert isinstance(cfg.client_secret, SecretValue)
+
+    @pytest.mark.parametrize("missing", sorted(REQUIRED))
+    def test_each_missing_required_variable_is_rejected(self, missing: str) -> None:
+        broken = env()
+        del broken[missing]
+        with pytest.raises(ConfigurationError) as exc:
+            OAuthProviderConfig.from_env(broken)
+        # The operator must be told which variable to set.
+        assert missing in str(exc.value)
+
+    @pytest.mark.parametrize("blank", ["", "   "])
+    @pytest.mark.parametrize("name", sorted(REQUIRED))
+    def test_blank_required_values_are_rejected(self, name: str, blank: str) -> None:
+        """A variable set to empty is a misconfiguration, not an absent value."""
+        with pytest.raises(ConfigurationError) as exc:
+            OAuthProviderConfig.from_env(env(**{name: blank}))
+        assert name in str(exc.value)
+
+    def test_values_are_stripped_of_surrounding_whitespace(self) -> None:
+        cfg = OAuthProviderConfig.from_env(
+            env(AGENTGATEWAY_CLIENT_ID=f"  {CLIENT_ID} ")
+        )
+        assert cfg.client_id == CLIENT_ID
+
+    def test_error_never_contains_the_secret(self) -> None:
+        """A validation error must not disclose a credential it did receive."""
+        with pytest.raises(ConfigurationError) as exc:
+            OAuthProviderConfig.from_env(
+                env(AGENTGATEWAY_TOKEN_URL="http://x.example")  # noqa: S106
+            )
+        assert CLIENT_SECRET not in str(exc.value)
+
+
+class TestHttpsEnforcement:
+    @pytest.mark.parametrize(
+        "bad_url",
+        [
+            "http://idp.example.com/oauth2/token",
+            "ftp://idp.example.com/token",
+            "idp.example.com/token",
+        ],
+    )
+    def test_non_https_token_url_is_rejected(self, bad_url: str) -> None:
+        """The token request carries the client secret, so plaintext is fatal."""
+        with pytest.raises(ConfigurationError) as exc:
+            OAuthProviderConfig.from_env(env(AGENTGATEWAY_TOKEN_URL=bad_url))
+        message = str(exc.value)
+        assert "AGENTGATEWAY_TOKEN_URL" in message
+        assert "HTTPS" in message.upper()
+
+    def test_non_https_base_url_is_rejected(self) -> None:
+        """The bearer token rides on every gateway request."""
+        with pytest.raises(ConfigurationError) as exc:
+            OAuthProviderConfig.from_env(
+                env(AGENTGATEWAY_BASE_URL="http://gateway.example.com/v1")
+            )
+        assert "AGENTGATEWAY_BASE_URL" in str(exc.value)
+
+    def test_https_urls_are_accepted(self) -> None:
+        cfg = OAuthProviderConfig.from_env(env())
+        assert cfg.token_url.startswith("https://")
+        assert cfg.base_url.startswith("https://")
+
+    def test_uppercase_scheme_is_accepted(self) -> None:
+        """URL schemes are case-insensitive per RFC 3986."""
+        cfg = OAuthProviderConfig.from_env(
+            env(AGENTGATEWAY_TOKEN_URL="HTTPS://idp.example.com/oauth2/token")  # noqa: S106
+        )
+        assert cfg.token_url.lower().startswith("https://")
+
+
+class TestOptionalValues:
+    def test_defaults_match_the_specified_contract(self) -> None:
+        cfg = OAuthProviderConfig.from_env(env())
+        assert cfg.refresh_buffer == 60.0
+        assert cfg.timeout == 30.0
+        assert cfg.max_retries == 3
+        assert cfg.default_expiry == 300.0
+
+    def test_optional_values_are_read_from_the_environment(self) -> None:
+        cfg = OAuthProviderConfig.from_env(
+            env(
+                AGENTGATEWAY_REFRESH_BUFFER="90",
+                AGENTGATEWAY_TOKEN_TIMEOUT="15.5",  # noqa: S106  (a timeout, not a secret)
+                AGENTGATEWAY_MAX_RETRIES="5",
+                AGENTGATEWAY_DEFAULT_EXPIRY="120",
+            )
+        )
+        assert cfg.refresh_buffer == 90.0
+        assert cfg.timeout == 15.5
+        assert cfg.max_retries == 5
+        assert cfg.default_expiry == 120.0
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "AGENTGATEWAY_REFRESH_BUFFER",
+            "AGENTGATEWAY_TOKEN_TIMEOUT",
+            "AGENTGATEWAY_MAX_RETRIES",
+            "AGENTGATEWAY_DEFAULT_EXPIRY",
+        ],
+    )
+    def test_non_numeric_optional_values_are_rejected(self, name: str) -> None:
+        with pytest.raises(ConfigurationError) as exc:
+            OAuthProviderConfig.from_env(env(**{name: "not-a-number"}))
+        assert name in str(exc.value)
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            ("AGENTGATEWAY_REFRESH_BUFFER", "-1"),
+            ("AGENTGATEWAY_TOKEN_TIMEOUT", "0"),
+            ("AGENTGATEWAY_TOKEN_TIMEOUT", "-5"),
+            ("AGENTGATEWAY_DEFAULT_EXPIRY", "0"),
+        ],
+    )
+    def test_non_positive_values_are_rejected(self, name: str, value: str) -> None:
+        with pytest.raises(ConfigurationError) as exc:
+            OAuthProviderConfig.from_env(env(**{name: value}))
+        assert name in str(exc.value)
+
+    def test_zero_refresh_buffer_is_allowed(self) -> None:
+        """Zero disables proactive refresh; it is unwise but not invalid."""
+        cfg = OAuthProviderConfig.from_env(env(AGENTGATEWAY_REFRESH_BUFFER="0"))
+        assert cfg.refresh_buffer == 0.0
+
+    def test_negative_retries_are_rejected(self) -> None:
+        with pytest.raises(ConfigurationError):
+            OAuthProviderConfig.from_env(env(AGENTGATEWAY_MAX_RETRIES="-1"))
+
+    def test_zero_retries_is_allowed(self) -> None:
+        """Zero means "try once, do not retry" — a legitimate choice."""
+        cfg = OAuthProviderConfig.from_env(env(AGENTGATEWAY_MAX_RETRIES="0"))
+        assert cfg.max_retries == 0
+
+
+class TestReprSafety:
+    def test_config_repr_does_not_leak_the_secret(self) -> None:
+        """The config object is the most likely thing to be logged wholesale."""
+        cfg = OAuthProviderConfig.from_env(env())
+        assert CLIENT_SECRET not in repr(cfg)
+
+    def test_config_repr_still_shows_non_secret_fields(self) -> None:
+        """Redaction must not make the object useless for debugging."""
+        assert TOKEN_URL in repr(OAuthProviderConfig.from_env(env()))
+
+
+class TestEnvironmentSource:
+    def test_reads_os_environ_when_no_mapping_is_given(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for key, value in REQUIRED.items():
+            monkeypatch.setenv(key, value)
+        assert OAuthProviderConfig.from_env().client_id == CLIENT_ID

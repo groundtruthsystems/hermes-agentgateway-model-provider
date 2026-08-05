@@ -115,8 +115,14 @@ convention = "pep257"
 "tests/**" = [
   "S101",   # assert is the point of a test
   "D103",   # docstrings not required on every test function
+  "D101",   # nor on a test class used purely to group cases
+  "D102",   # nor on a test method whose name already states the case
   "ANN401", # Any is acceptable in test helpers
 ]
+# Deliberately NOT ignored in tests: S105/S106 (hardcoded credentials). A real
+# credential pasted into a test is exactly the disclosure NFR-8 guards against,
+# so the rule stays on and the handful of URL constants whose names contain
+# "token" carry a targeted per-line suppression instead.
 
 [tool.mypy]
 # Check against the LOWEST supported version so 3.12+/3.13+ syntax cannot slip in.
