@@ -160,14 +160,114 @@ class TestTokenInjection:
         assert "extra_headers" in top_level
 
     @respx.mock
-    def test_does_not_set_a_static_authorization_default_header(
+    def test_default_headers_also_carry_the_credential(
         self, registry: hermes_stub.Registry, clock: FakeClock, sleeper: RecordingSleep
     ) -> None:
-        """default_headers is evaluated once and would freeze a rotating token."""
+        """Secondary path: Hermes' auxiliary client reads this and skips the hook.
+
+        Without it, auxiliary tasks (title generation, compression, vision, ...) went
+        out with no Authorization header and the gateway answered 403.
+        """
         ok_token_route()
         profile = build_profile(registry, clock, sleeper)
-        assert "Authorization" not in profile.default_headers
-        assert "authorization" not in {k.lower() for k in profile.default_headers}
+        assert profile.default_headers["Authorization"] == f"Bearer {OPAQUE_TOKEN}"
+
+    @respx.mock
+    def test_default_headers_resolve_the_current_token_on_each_access(
+        self, registry: hermes_stub.Registry, clock: FakeClock, sleeper: RecordingSleep
+    ) -> None:
+        """Read at client-construction time, so a refreshed token is picked up."""
+        respx.post(TOKEN_URL).mock(
+            side_effect=[
+                httpx.Response(200, json={"access_token": "first", "expires_in": 100}),
+                httpx.Response(200, json={"access_token": "second", "expires_in": 100}),
+            ]
+        )
+        profile = build_profile(registry, clock, sleeper, refresh_buffer=0.0)
+        assert profile.default_headers["Authorization"] == "Bearer first"
+        clock.advance(101)
+        assert profile.default_headers["Authorization"] == "Bearer second"
+
+    @respx.mock
+    def test_default_headers_include_configured_extra_headers(
+        self, registry: hermes_stub.Registry, clock: FakeClock, sleeper: RecordingSleep
+    ) -> None:
+        ok_token_route()
+        profile = build_profile(registry, clock, sleeper, extra_headers={"x-org": "2"})
+        headers = profile.default_headers
+        assert headers["x-org"] == "2"
+        assert headers["Authorization"] == f"Bearer {OPAQUE_TOKEN}"
+
+    @respx.mock
+    def test_default_headers_never_raise_when_the_credential_is_unavailable(
+        self, registry: hermes_stub.Registry, clock: FakeClock, sleeper: RecordingSleep
+    ) -> None:
+        """This is read from many places in the host, including during startup.
+
+        An exception escaping an attribute read would break the host in
+        unpredictable ways, so it degrades to whatever headers it can supply.
+        """
+        respx.post(TOKEN_URL).mock(return_value=httpx.Response(401, text="nope"))
+        profile = build_profile(
+            registry, clock, sleeper, extra_headers={"x-org": "2"}, max_retries=0
+        )
+        headers = profile.default_headers
+        assert headers == {"x-org": "2"}
+        assert "Authorization" not in headers
+
+    @pytest.mark.usefixtures("registry")
+    def test_default_headers_are_safe_before_the_token_source_is_attached(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The dataclass __init__ assigns this attribute before we set the source."""
+        for name in REQUIRED_ENV:
+            monkeypatch.delenv(name, raising=False)
+
+        from hermes_agentgateway_provider import register
+
+        # register() must not explode, and the property must be readable.
+        assert register().default_headers == {}
+
+    @pytest.mark.usefixtures("registry")
+    def test_default_headers_readable_before_init_completes(self) -> None:
+        """Covers the guard for the window inside the dataclass __init__.
+
+        `super().__init__()` assigns `default_headers` before `_token_source` is
+        attached, so the getter must tolerate the source being absent. Constructed
+        via `object.__new__` to reproduce that state deterministically.
+        """
+        from hermes_agentgateway_provider.profile import AgentGatewayOAuthProfile
+
+        bare = object.__new__(AgentGatewayOAuthProfile)
+        bare._static_headers = {"X-Static": "kept"}
+        assert bare.default_headers == {"X-Static": "kept"}
+
+    @respx.mock
+    @pytest.mark.usefixtures("registry")
+    def test_static_headers_passed_at_build_time_are_preserved(
+        self, clock: FakeClock, sleeper: RecordingSleep
+    ) -> None:
+        """The setter absorbs the dataclass assignment without losing the value."""
+        ok_token_route()
+        from hermes_agentgateway_provider import profile as profile_module
+
+        config = make_config()
+        source = ClientCredentialsTokenSource(config, time_fn=clock, sleep_fn=sleeper)
+        p = profile_module.AgentGatewayOAuthProfile(
+            source, name="agentgateway", default_headers={"X-Static": "kept"}
+        )
+        assert p.default_headers["X-Static"] == "kept"
+        assert p.default_headers["Authorization"] == f"Bearer {OPAQUE_TOKEN}"
+
+    @respx.mock
+    def test_per_request_headers_remain_the_primary_mechanism(
+        self, registry: hermes_stub.Registry, clock: FakeClock, sleeper: RecordingSleep
+    ) -> None:
+        """default_headers is a fallback for the auxiliary path, not a replacement."""
+        ok_token_route()
+        profile = build_profile(registry, clock, sleeper)
+        _, top_level = profile.build_api_kwargs_extras()
+        assert top_level["extra_headers"]["Authorization"] == f"Bearer {OPAQUE_TOKEN}"
 
 
 class TestConfiguredExtraHeaders:

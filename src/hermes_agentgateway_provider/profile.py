@@ -13,8 +13,13 @@ documented at ``:356``), and a per-request ``extra_headers`` entry overrides the
 client-level ``Authorization`` the SDK derives from ``api_key`` — verified against
 ``openai==2.24.0`` in ``tests/test_seam_extra_headers.py``.
 
-``default_headers`` is deliberately *not* used for the credential: it is evaluated
-once at client construction and would freeze a rotating token.
+``default_headers`` **also** carries the credential, as a dynamic property. That is
+secondary: it exists because Hermes routes auxiliary tasks (title generation, context
+compression, vision, ...) through a client that reads that attribute and never calls
+the hook above, so without it those tasks got no ``Authorization`` header at all. It is
+read at client-construction time rather than captured at import, so it resolves the
+current token — but the per-request ``extra_headers`` remains the primary mechanism and
+the only per-request guarantee.
 
 **One residual risk, recorded deliberately.** ``env_vars`` advertises
 ``AGENTGATEWAY_CLIENT_SECRET`` so that Hermes' credential resolution, ``doctor``, and
@@ -90,8 +95,56 @@ class AgentGatewayOAuthProfile(ProviderProfile):
         **profile_fields: Any,
     ) -> None:
         """Build the profile around *token_source*."""
+        self._static_headers: dict[str, str] = {}
         super().__init__(**profile_fields)
         self._token_source = token_source
+
+    @property
+    def default_headers(self) -> dict[str, str]:
+        """Return the credential headers, resolved at each access.
+
+        **Why this is a property.** Hermes routes *auxiliary* tasks — title
+        generation, context compression, vision, web extraction and others — through
+        a different client that reads this attribute and never calls
+        :meth:`build_api_kwargs_extras`. With a static empty dict those requests went
+        out with no ``Authorization`` header at all and the gateway answered
+        ``403 authorization failed``. Nine auxiliary tasks default to the main
+        provider, so every one of them failed.
+
+        The attribute is read **when a client is constructed**, not captured once at
+        import, so returning a fresh value here authenticates those paths.
+
+        Two honest caveats:
+
+        * This is weaker than the per-request guarantee. A long-lived client holds
+          whatever token it was built with, so it could go stale; the per-request
+          ``extra_headers`` in :meth:`build_api_kwargs_extras` remains the primary
+          mechanism and still wins on the main chat path.
+        * Reading an attribute performs I/O on the first call, because it may trigger
+          the token exchange. Subsequent reads are served from cache.
+
+        Never raises. This is consulted from many places in the host — including
+        health checks and client construction during startup — and an exception
+        escaping an attribute read would break the host in unpredictable ways. If a
+        credential cannot be obtained the operator-supplied headers are returned
+        alone, and the request fails with the gateway's own error instead.
+        """
+        headers = dict(getattr(self, "_static_headers", {}))
+        source = getattr(self, "_token_source", None)
+        if source is None:
+            # Still inside dataclass __init__; nothing to add yet.
+            return headers
+        try:
+            headers.update(source.extra_headers())
+            headers["Authorization"] = f"Bearer {source.bearer_token()}"
+        except AgentGatewayProviderError as exc:
+            logger.debug("default_headers: credential unavailable (%s)", exc)
+        return headers
+
+    @default_headers.setter
+    def default_headers(self, value: Mapping[str, str] | None) -> None:
+        """Absorb the dataclass field assignment, keeping any static headers."""
+        self._static_headers = dict(value or {})
 
     def __repr__(self) -> str:
         """Render without disclosing the credential."""
@@ -309,8 +362,8 @@ def build_profile(
         # list lazily and is the reliable path.
         fallback_models=fallback_models,
         auth_type="api_key",
-        # Never a static Authorization here: it is evaluated once and would
-        # freeze a rotating token.
+        # Static extras only. The credential is layered on by the dynamic
+        # default_headers property, which resolves the current token per access.
         default_headers={},
     )
 

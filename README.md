@@ -267,12 +267,15 @@ Two consequences worth knowing:
 
 Stated plainly, because each one can surprise you in production.
 
-- **Auxiliary models routed through the async client are not authenticated by this
-  plugin.** Hermes' async auxiliary path takes provider headers from the static
-  `default_headers` field and never calls the hook this plugin uses, so a rotating
-  token cannot reach it. If you use auxiliary models (compression, summarisation),
-  configure a separate provider for them. `trajectory_compressor.py` builds its client
-  directly and consults no provider profile at all, so no plugin can cover it.
+- **Auxiliary tasks authenticate through a weaker mechanism.** Hermes never calls this
+  plugin's per-request hook for auxiliary tasks (title generation, context compression,
+  vision, web extraction and others) — measured: zero invocations. They read
+  `default_headers` instead, so this plugin exposes that as a property resolving the
+  current token, which makes them work. The caveat is that it resolves per
+  *client construction* rather than per request, so a long-lived auxiliary client could
+  hold a token until it expires. Main chat is unaffected and keeps the per-request
+  guarantee. `trajectory_compressor.py` builds its client directly and consults no
+  provider profile at all, so nothing plugin-side can cover that one.
 - **No recovery from an unexpected `401`.** The hook runs while a request is being
   built and never sees the response, so the plugin cannot re-authenticate and retry.
   Instead it *prevents* expiry-driven `401`s with the refresh buffer. A `401` you do see
