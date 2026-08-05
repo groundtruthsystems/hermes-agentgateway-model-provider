@@ -35,34 +35,39 @@
     {
       "id": "phase-2",
       "name": "Seam verification spike (GO/NO-GO GATE)",
-      "status": "backlog",
+      "status": "done",
       "blocked_reason": null,
       "tasks": [
         {
           "id": "phase-2-task-1",
           "name": "Write a test proving extra_headers overrides the api_key-derived Authorization header",
           "description": "Settles spec.md open question 1, on which FR-9 and the env_vars decision depend. Construct an openai client with a placeholder api_key, issue a request passing extra_headers={'Authorization': 'Bearer expected-token'}, and capture the outbound request with a respx mock transport. Assert the wire header is the extra_headers value and not the api_key-derived one. A negative result is a STOP-AND-REDESIGN signal: halt, set the phase to blocked with blocked_reason, and report to the user rather than working around it.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "3e1fb33"
         },
         {
           "id": "phase-2-task-2",
           "name": "Determine whether build_api_kwargs_extras runs on the async path",
           "description": "Settles spec.md open question 2. Read the upstream async request path in the pinned Hermes Agent version to establish whether build_api_kwargs_extras is invoked from async code, and therefore whether a synchronous token refresh inside it would block the event loop. The agency_sdk reference explicitly acknowledges this hazard without solving it. Record the finding with file and line references.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "3e1fb33"
         },
         {
           "id": "phase-2-task-3",
           "name": "Decide and record the concurrency approach",
           "description": "Based on task 2's finding, choose between a short-timeout synchronous call, a thread executor, or an async token source, and record the decision plus its rationale in design.md under Technical Architecture. This decision constrains the Phase 4 token source implementation, so it must be settled before Phase 4 begins.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "3e1fb33"
         },
         {
           "id": "phase-2-task-4",
           "name": "Phase verification & checkpoint",
           "description": "Per workflow.md. Confirm with the user that the gate passed and the seam is proven before proceeding to Phase 3. Update design.md and spec.md with the verified findings, then commit, attach and push the git note, and record the SHAs.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "3e1fb33"
         }
-      ]
+      ],
+      "checkpoint_sha": "3e1fb33"
     },
     {
       "id": "phase-3",
@@ -201,7 +206,7 @@
         {
           "id": "phase-7-task-1",
           "name": "Write the README and troubleshooting guide",
-          "description": "Follow the ordering mandated by product-guidelines.md: what it does, prerequisites, install, configure, verify it works, troubleshoot. Troubleshooting is a first-class section, not an appendix. Document the full configuration contract, the request_overrides caveat from FR-10, and the per-process token cache implication. Use only reserved example domains. Do not include the corporate tagline. Apply the terminology table (Hermes Agent, agentgateway, OAuth 2.0, identity provider).",
+          "description": "Follow the ordering mandated by product-guidelines.md: what it does, prerequisites, install, configure, verify it works, troubleshoot. Troubleshooting is a first-class section, not an appendix. Document the full configuration contract, the request_overrides caveat from FR-10, and the per-process token cache implication. Use only reserved example domains. Do not include the corporate tagline. Apply the terminology table (Hermes Agent, agentgateway, OAuth 2.0, identity provider). MUST also document the async auxiliary client limitation decided at the Phase 2 gate: auxiliary models routed through the async client are NOT authenticated by this plugin (that path reads the static profile.default_headers and never calls build_api_kwargs_extras), and trajectory_compressor.py bypasses the profile entirely. Recommend configuring a separate provider for auxiliary models.",
           "status": "backlog"
         },
         {

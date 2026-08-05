@@ -113,6 +113,14 @@ Phase 2).
 - **Forking or patching Hermes Agent** — out-of-tree only, against upstream unmodified.
 - **Persistent or cross-process token cache** — per-process by design. Operators running N processes
   should expect N token exchanges per lifetime.
+- **Authenticating the async auxiliary client path** — decided 2026-08-04 after the Phase 2 gate. That
+  path reads the static `profile.default_headers` and never calls `build_api_kwargs_extras`, so a
+  rotating token cannot reach it. A `default_headers` property would only refresh per client
+  construction, leaving a long-lived async client with a stale token — a weaker guarantee presented as a
+  fix, so it was rejected for v1. **The README must state that auxiliary models routed through the async
+  client are not authenticated by this plugin, and recommend configuring a separate provider for
+  auxiliary models.** `trajectory_compressor.py` builds its client directly and consults no profile, so
+  it cannot be covered by any plugin-side mechanism at all.
 
 ## Deferred to follow-up tracks
 
@@ -122,16 +130,31 @@ Carried forward from the design's open questions, not resolved here:
 - Opening the upstream issue proposing a response-aware auth hook.
 - OAuth `scope`/`audience` support.
 
-## Verification gate (Phase 2)
+## Verification gate (Phase 2) — PASSED 2026-08-04
 
-Two design assumptions are load-bearing and unproven. Phase 2 exists solely to settle them before the
-token machinery is built on top:
+Both load-bearing assumptions were settled before any token machinery was built.
 
-1. **Does per-request `extra_headers` override the client-level `Authorization` derived from
-   `api_key`?** If not, FR-9 and the `env_vars` decision collapse and the seam needs rework.
+1. **Does per-request `extra_headers` override the client-level `Authorization` derived from `api_key`?**
+   **Yes.** `tests/test_seam_extra_headers.py` proves it against the real SDK on **`openai==2.24.0`**
+   (the version Hermes Agent pins) and on 2.53.0, with a control case confirming the `api_key` is used
+   when no override is supplied, and a third case confirming the override is per-request rather than
+   cached on the client. FR-9 and the `env_vars` placeholder decision stand.
 2. **Is `build_api_kwargs_extras` invoked on the async path, and would a synchronous refresh block the
-   event loop?** The `agency_sdk` reference explicitly acknowledges this hazard without solving it. If
-   confirmed, choose between a short-timeout synchronous call, a thread executor, or an async token
-   source — and record the decision in `design.md`.
+   event loop?** **No.** Both non-plugin callers are plain synchronous functions:
+   `agent/transports/chat_completions.py` (main chat, made concurrent by a background thread rather than
+   asyncio) and `_build_call_kwargs` in `agent/auxiliary_client.py`. **Decision: a plain synchronous
+   refresh with double-checked locking.** No async token source, no thread executor.
 
-A negative result on (1) is a **stop-and-redesign** signal, not a task to work around.
+### Gap discovered during the gate
+
+The **async auxiliary client** path (`auxiliary_client.py:5659`, headers at `:5621-5632`) sources
+provider headers from the static `profile.default_headers` field and never calls
+`build_api_kwargs_extras`. A rotating token cannot ride on that field as declared, so auxiliary calls
+made through the async client are **not** covered by FR-9.
+
+`default_headers` is read as an attribute at client-construction time, so exposing it as a property that
+mints the current token would cover this path — weaker than the per-request guarantee, but a real
+mitigation. Recorded as design open question 2a; the decision affects Phase 5 scope.
+
+Additionally, `trajectory_compressor.py` builds `AsyncOpenAI` directly and consults no profile, so no
+plugin-side mechanism can cover it.

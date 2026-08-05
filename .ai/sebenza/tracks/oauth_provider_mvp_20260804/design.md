@@ -400,7 +400,45 @@ competing `==` pin breaks pip resolution inside the host environment.
 **Decisions:** no persistent token store; no background refresh thread (refresh happens inline on the
 request that observes staleness, keeping the model simple and avoiding a thread in someone else's
 process).
-**Risks:** blocking the event loop — see Open Questions. Upstream contract drift on `providers.base`.
+**Risks:** upstream contract drift on `providers.base`.
+
+#### Verified upstream findings (Phase 2 gate, 2026-08-04)
+
+**1. The injection seam is proven.** `tests/test_seam_extra_headers.py` asserts against the real
+`openai` SDK that a per-request `extra_headers` `Authorization` **overrides** the client-level header
+derived from `api_key`, that the `api_key` is used when no override is supplied (control case), and that
+the override is applied per request rather than cached on the client. Verified on **`openai==2.24.0`**
+— the version Hermes Agent pins — and on 2.53.0. Design decision 3 (advertising a placeholder
+credential via `env_vars`) therefore stands.
+
+**2. A synchronous refresh cannot block an event loop — no async token source is needed.**
+`build_api_kwargs_extras` has exactly two non-plugin, non-test callers, and **both are plain
+synchronous `def`s**:
+
+- `agent/transports/chat_completions.py` — the main chat path. `AsyncOpenAI` appears nowhere in this
+  module or in `agent/chat_completion_helpers.py`; concurrency is achieved by running the sync call in a
+  background thread (`interruptible_api_call`, `chat_completion_helpers.py:629`).
+- `_build_call_kwargs` in `agent/auxiliary_client.py:~7957` — the auxiliary/compression path.
+
+**Decision:** implement a plain synchronous, lock-guarded refresh with double-checked locking. The
+hazard the `agency_sdk` reference acknowledges does not apply on this host, because there is no event
+loop on the hook path. This resolves design open question 2.
+
+**3. NEW GAP — the async auxiliary client path bypasses the per-request seam.**
+`resolve_provider_client` (`auxiliary_client.py:5659`) builds both sync and async clients. For the
+**async** client it sources provider headers from `profile.default_headers`
+(`auxiliary_client.py:5621-5632`) and does **not** call `build_api_kwargs_extras`. `default_headers` is a
+static dataclass field, so a rotating token cannot ride on it as declared.
+
+*Mitigation to evaluate in Phase 5:* `default_headers` is read as an **attribute at client-construction
+time** (`dict(_ph_async.default_headers)`), not captured once at import. Exposing it as a **property**
+that mints the current bearer token would therefore cover this path with a per-client-construction
+token. This needs care because `ProviderProfile` is a dataclass, and it is weaker than the per-request
+guarantee: a long-lived async client would still freeze its token.
+
+*Separately:* `trajectory_compressor.py` constructs `AsyncOpenAI` directly
+(`trajectory_compressor.py:415-428`) and consults no profile at all, so it cannot be covered by any
+plugin-side mechanism.
 
 ### Data Architecture
 
@@ -555,12 +593,19 @@ host lacks), or any Ground Truth Systems system.
 
 ## Open Questions for Refinement
 
-1. **Does per-request `extra_headers` override the client-level `Authorization` derived from
-   `api_key`?** The design depends on it. Must be proven by integration test before implementation is
-   considered sound. *(Highest priority — invalidates decision 3 if false.)*
-2. **Is `build_api_kwargs_extras` also called on the async path, and would a synchronous token refresh
-   block the event loop?** The `agency_sdk` reference explicitly acknowledges this hazard. If so, decide
-   between a short-timeout sync call, a thread executor, or an async token source.
+1. ~~**Does per-request `extra_headers` override the client-level `Authorization` derived from
+   `api_key`?**~~ **RESOLVED — yes.** Proven against `openai==2.24.0` and 2.53.0; see Verified upstream
+   findings above.
+2. ~~**Is `build_api_kwargs_extras` also called on the async path, and would a synchronous token refresh
+   block the event loop?**~~ **RESOLVED — no.** Both hook call sites are synchronous, so a plain
+   lock-guarded synchronous refresh is correct.
+2a. ~~**NEW — how should the async auxiliary client path be handled?**~~ **RESOLVED (2026-08-04):
+   document the limitation for v1.** v1 stays on the proven per-request seam. The `default_headers`
+   property mitigation was considered and rejected for now: it would only refresh per client
+   construction, so a long-lived async client could still hold a stale token, and it would fight the
+   dataclass field it overrides — a weaker guarantee dressed as a fix. The README must state that
+   auxiliary models routed through the async client are not authenticated by this plugin and recommend
+   configuring a separate provider for auxiliary models. Revisit if operators hit it in practice.
 3. **How should a `request_overrides` collision on `extra_headers` be handled** — startup warning,
    documented caveat, or merge strategy?
 4. **Final provider `name` and `aliases`,** and the resulting `model.provider` value operators write in
