@@ -21,7 +21,9 @@ is there.
 - **Hermes Agent** installed and working, on Python 3.11, 3.12, or 3.13.
 - An **OAuth 2.0 client** registered at your identity provider (IdP), enabled for the
   `client_credentials` grant, with a client ID and secret.
-- The IdP's **token endpoint** URL and your gateway's **base URL**. Both must be HTTPS.
+- The IdP's **token endpoint** URL and your gateway's **base URL**. Both must be HTTPS,
+  except on loopback (`localhost`, `127.0.0.0/8`, `::1`) where plain HTTP is allowed for
+  local development.
 
 ## Install
 
@@ -75,8 +77,8 @@ environment. **Never** put the secret in `config.yaml`, which is not a secret st
 |---|---|---|---|
 | `AGENTGATEWAY_CLIENT_ID` | yes | — | OAuth client identifier |
 | `AGENTGATEWAY_CLIENT_SECRET` | yes | — | OAuth client secret |
-| `AGENTGATEWAY_TOKEN_URL` | yes | — | IdP token endpoint. Must be HTTPS. |
-| `AGENTGATEWAY_BASE_URL` | yes | — | Gateway base URL, usually ending `/v1`. Must be HTTPS. |
+| `AGENTGATEWAY_TOKEN_URL` | yes | — | IdP token endpoint. HTTPS, or plain HTTP on loopback. |
+| `AGENTGATEWAY_BASE_URL` | yes | — | Gateway base URL, often ending `/v1`. HTTPS, or plain HTTP on loopback. |
 | `AGENTGATEWAY_REFRESH_BUFFER` | no | `60` | Refresh this many seconds before expiry |
 | `AGENTGATEWAY_TOKEN_TIMEOUT` | no | `30` | Timeout for the token request, in seconds |
 | `AGENTGATEWAY_MAX_RETRIES` | no | `3` | Extra attempts on a transient token failure |
@@ -244,9 +246,13 @@ Stated plainly, because each one can surprise you in production.
 ## Troubleshooting
 
 **`ConfigurationError: ... must use HTTPS`**
-A URL is `http://`. Both the token endpoint and the gateway base URL carry credentials,
-so plaintext is refused rather than warned about. Use `https://`. This includes local
-development — there is deliberately no `localhost` exemption.
+A URL is `http://` on a non-loopback host. Both the token endpoint and the gateway base URL
+carry credentials, so plaintext is refused rather than warned about. Use `https://`.
+
+Plain HTTP **is** allowed for `localhost`, `127.0.0.0/8`, and `::1`, so a local dev stack
+(Keycloak and agentgateway in Docker) works without certificates. The exemption is loopback
+only: a LAN address such as `http://192.168.1.10` is still rejected, and so is a hostname
+that merely resolves to a loopback address, since the check is on the literal host.
 
 **`ConfigurationError: AGENTGATEWAY_... is not set or is empty`**
 The named variable is missing from Hermes' environment. Check `$HERMES_HOME/.env`. Note

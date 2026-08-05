@@ -49,20 +49,46 @@ def _required(env: Mapping[str, str], name: str, purpose: str) -> str:
     return value
 
 
-def _require_https(name: str, url: str) -> str:
-    """Return *url* if it uses HTTPS, else raise.
+# Hosts whose traffic never leaves the machine. Plain HTTP to these cannot be
+# intercepted on a network, because there is no network path involved.
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
 
-    Not a warning. The token request carries the client secret and every gateway
-    request carries the bearer token, so plaintext is a disclosure, not a
-    degraded mode.
+
+def _is_loopback(host: str) -> bool:
+    """Return whether *host* addresses only the local machine."""
+    bare = host.strip("[]").lower()
+    return bare in _LOOPBACK_HOSTS or bare.startswith("127.")
+
+
+def _require_https(name: str, url: str) -> str:
+    """Return *url* if it is safe to send credentials to, else raise.
+
+    HTTPS is required for any real host: the token request carries the client
+    secret and every gateway request carries the bearer token, so plaintext is a
+    disclosure, not a degraded mode.
+
+    **Loopback is the one exception.** Plain HTTP to ``localhost``, ``127.0.0.0/8``,
+    or ``::1`` is permitted, because that traffic never reaches a network and so
+    cannot be intercepted on one. Local development stacks — a Keycloak and an
+    agentgateway in Docker — are plain HTTP over loopback, and refusing them
+    blocked the provider from being usable in development at all while buying no
+    real security. The carve-out is deliberately narrow: any other host, including
+    a LAN address or a hostname that merely resolves to a loopback address, still
+    requires HTTPS.
     """
-    if urlparse(url).scheme.lower() != "https":
-        msg = (
-            f"{name} must use HTTPS — credentials would otherwise be sent in "
-            f"plaintext. Set {name} to an https:// URL."
-        )
-        raise ConfigurationError(msg)
-    return url
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    if scheme == "https":
+        return url
+    if scheme == "http" and _is_loopback(parsed.hostname or ""):
+        return url
+    msg = (
+        f"{name} must use HTTPS — credentials would otherwise be sent in "
+        f"plaintext. Set {name} to an https:// URL. "
+        f"Plain http:// is permitted only for loopback hosts "
+        f"(localhost, 127.0.0.0/8, ::1) during local development."
+    )
+    raise ConfigurationError(msg)
 
 
 def _number(

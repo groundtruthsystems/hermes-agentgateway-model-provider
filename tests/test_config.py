@@ -104,6 +104,49 @@ class TestHttpsEnforcement:
             )
         assert "AGENTGATEWAY_BASE_URL" in str(exc.value)
 
+    @pytest.mark.parametrize(
+        "loopback",
+        [
+            "http://localhost:8080/realms/agency/protocol/openid-connect/token",
+            "http://127.0.0.1:8080/token",
+            "http://127.0.0.2:8080/token",
+            "http://[::1]:8080/token",
+            "http://LOCALHOST:8080/token",
+        ],
+    )
+    def test_plain_http_is_allowed_for_loopback(self, loopback: str) -> None:
+        """Local dev stacks are plain HTTP over loopback.
+
+        That traffic never reaches a network, so it cannot be intercepted on one.
+        Refusing it blocked the provider from being usable in development while
+        buying no real security.
+        """
+        cfg = OAuthProviderConfig.from_env(
+            env(
+                AGENTGATEWAY_TOKEN_URL=loopback,
+                AGENTGATEWAY_BASE_URL="http://localhost:4000",
+            )
+        )
+        assert cfg.token_url == loopback
+
+    @pytest.mark.parametrize(
+        "not_loopback",
+        [
+            "http://192.168.1.10:8080/token",
+            "http://10.0.0.5/token",
+            "http://idp.example.com/token",
+            "http://localhost.example.com/token",
+            "http://notlocalhost/token",
+        ],
+    )
+    def test_plain_http_is_still_rejected_for_every_other_host(
+        self, not_loopback: str
+    ) -> None:
+        """The carve-out is loopback only — a LAN address is still a network."""
+        with pytest.raises(ConfigurationError) as exc:
+            OAuthProviderConfig.from_env(env(AGENTGATEWAY_TOKEN_URL=not_loopback))
+        assert "HTTPS" in str(exc.value).upper()
+
     def test_https_urls_are_accepted(self) -> None:
         cfg = OAuthProviderConfig.from_env(env())
         assert cfg.token_url.startswith("https://")

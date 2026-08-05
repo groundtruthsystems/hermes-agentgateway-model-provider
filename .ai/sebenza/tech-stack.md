@@ -218,3 +218,18 @@ regression test rather than assumed.
 `requires-python` mirrors Hermes' own `">=3.11,<3.14"`. Reviewers will assume Hermes runs
 on 3.14 because the *system* interpreter often does; the Hermes venv does not
 (`hermes --version` reported 3.11.15). Do not widen without checking upstream.
+
+### HTTPS enforcement carries a loopback exemption (added 2026-08-05)
+
+The original rule required HTTPS on both URLs with no exceptions, on the reasoning that
+"refusing to start beats starting insecurely". Running against a real local dev stack
+showed the cost was not theoretical: Keycloak on `http://localhost:8080` and agentgateway
+on `http://localhost:4000` are plain HTTP, so the provider could not load at all in
+development — it failed at `AGENTGATEWAY_TOKEN_URL must use HTTPS` before doing anything.
+
+Plain HTTP is now permitted for `localhost`, `127.0.0.0/8`, and `::1` only. That traffic
+never reaches a network, so there is no path on which to intercept it, and the strict rule
+bought no real security while blocking development entirely. The carve-out is deliberately
+narrow and tested in both directions: a LAN address (`192.168.x.x`, `10.x.x.x`) is still
+rejected, as is a hostname that merely resolves to loopback, because the check is on the
+literal host rather than on resolution.
