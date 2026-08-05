@@ -190,28 +190,32 @@
     {
       "id": "phase-6",
       "name": "Packaging and host installation",
-      "status": "backlog",
+      "status": "done",
       "blocked_reason": null,
       "tasks": [
         {
           "id": "phase-6-task-1",
           "name": "Add the pip entry point and build the distribution",
           "description": "Add [project.entry-points.'hermes_agent.plugins'] pointing at a register callable per FR-14, then run uv build to produce the sdist and wheel. Inspect both artifacts for accidentally included files, confirming no credential, internal hostname, or .env is present (NFR-8).",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "e50c459"
         },
         {
           "id": "phase-6-task-2",
           "name": "Verify installation into a real Hermes Agent environment",
           "description": "Acceptance criterion 12 and workflow.md's Host Compatibility Testing gate. Install into a real Hermes Agent environment and confirm there is NO pip resolution conflict against the host's exact pins, that the provider is discovered and appears healthy in hermes doctor with no credential echoed, and that the model picker lists models. Verify both the pip entry point and the drop-in directory path. Record the Hermes Agent version tested.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "e50c459"
         },
         {
           "id": "phase-6-task-3",
           "name": "Phase verification & checkpoint",
           "description": "Per workflow.md. Then commit, attach and push the git note, and record the SHAs.",
-          "status": "backlog"
+          "status": "done",
+          "commit_sha": "e50c459"
         }
-      ]
+      ],
+      "checkpoint_sha": "e50c459"
     },
     {
       "id": "phase-7",
