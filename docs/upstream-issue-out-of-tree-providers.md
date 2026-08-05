@@ -1,19 +1,122 @@
-# Out-of-tree model providers are second-class in four code paths that resolve providers against static tables instead of the registry
+# Feature request: let a `ProviderProfile` resolve its own credential
 
 **Version:** Hermes Agent v0.20.0 (git install, Python 3.11.15)
-**Context:** building an out-of-tree model provider plugin that authenticates with the
-OAuth 2.0 client-credentials grant, following
+**Context:** building an out-of-tree model provider that authenticates with the OAuth 2.0
+client-credentials grant, following
 `website/docs/developer-guide/model-provider-plugin.md`.
 
-The plugin itself works — main chat, streaming, model catalog and token refresh all
-behave correctly. But four separate code paths resolve providers against static tables
-or the external models.dev catalog rather than the live registry that
-`register_provider()` populates. Each produces a distinct symptom, and none is
-discoverable from the documentation.
+## Summary
 
-Findings are ordered by impact. All were measured on a live install, not inferred.
+The documented `ProviderProfile` contract is genuinely sufficient for **main chat** — ours
+works, including streaming, model catalog and proactive token refresh. But a provider
+whose credential is *not* a static bearer key has no way to participate in credential
+resolution, because that system is closed to plugins. Four concrete symptoms follow from
+that one cause.
+
+**The ask:** an optional `resolve_credential()` hook on `ProviderProfile`, consulted where
+Hermes resolves `api_key`. This is smaller than it sounds — see
+[Proposed fix](#proposed-fix); there is a single generic branch that already handles our
+provider and would need one insertion.
+
+## Root cause: the plugin registry and the credential system are different registries
+
+`register_provider()` fills the registry in `providers/__init__.py`, which plugins can
+extend. Credential resolution instead uses two structures that plugins cannot touch:
+
+1. **`PROVIDER_REGISTRY` in `hermes_cli/auth.py`** (`~164-300`) — a hardcoded dict of
+   `ProviderConfig` keyed by provider id, carrying `auth_type`, base URLs and env-var
+   names.
+2. **Named resolver functions**, imported directly and dispatched by provider name:
+
+```
+resolve_qwen_runtime_credentials()          auth.py:2667
+resolve_codex_runtime_credentials()         auth.py:3930
+resolve_xai_oauth_runtime_credentials()     auth.py:4930
+resolve_nous_runtime_credentials()          auth.py:6154
+resolve_minimax_oauth_runtime_credentials() auth.py:8649
+```
+
+Bundled OAuth providers therefore never inject credentials themselves. `qwen-oauth`
+declares `auth_type="oauth_external"` and `env_vars=("QWEN_API_KEY",)`, and its
+`build_api_kwargs_extras` supplies no credential at all. Their refreshed token arrives as
+an ordinary `api_key`, through the channel **every** code path already reads — main chat,
+auxiliary, `doctor`, the model picker. Nothing can miss it.
+
+An out-of-tree provider's only lever is header injection via `build_api_kwargs_extras`,
+which the main transport honours and other paths skip. Every symptom below is that
+asymmetry.
+
+### `auth_type` is descriptive, not an extension point
+
+Worth stating explicitly, because it looks like one. `auth_type` is used for dispatch in
+exactly four places, all in `agent/auxiliary_client.py`:
+
+```
+:6194  if   auth_type == "api_key"           # generic; falls through to
+                                             # resolve_api_key_provider_credentials()
+:6302  if   auth_type == "external_process"  # body contains `if provider == "copilot-acp"`
+:6344  elif auth_type == "vertex"
+:6380  elif auth_type == "aws_sdk"           # body is bedrock-specific
+```
+
+`oauth_external` and `oauth_device_code` have **no dispatch branch at all** — the providers
+declaring them are handled by hardcoded name comparisons. Counting those:
+
+| File | hardcoded `provider == "..."` branches |
+|---|---|
+| `agent/auxiliary_client.py` | 41 |
+| `hermes_cli/auth.py` | 11 |
+| `hermes_cli/model_switch.py` | 3 |
+
+Two workarounds we investigated and rejected, so nobody suggests them:
+
+- **Declaring `auth_type="oauth_external"`** would remove us from the generic `api_key`
+  branch and land us in *no* branch — the chain ends at `aws_sdk` with provider-specific
+  returns. That loses the auxiliary path entirely instead of fixing it.
+- **Declaring `auth_type="external_process"`** fails twice: the resolver looks the provider
+  up in `auth.py`'s hardcoded `PROVIDER_REGISTRY` (absent for us, raising
+  `invalid_provider`), and its command, args and returned `api_key` are hardcoded to the
+  Copilot CLI. It is one provider's transport, not a credential-helper hook.
+
+## Proposed fix
+
+Add to `ProviderProfile`:
+
+```python
+def resolve_credential(self) -> str | None:
+    """Return a currently-valid credential, or None to fall back to env_vars."""
+    return None
+```
+
+Then where Hermes resolves a provider's `api_key`, prefer it when overridden. The natural
+insertion point is the generic branch our provider already traverses,
+`auxiliary_client.py:6194` → `resolve_api_key_provider_credentials(provider)`:
+
+```python
+profile = get_provider_profile(provider)
+if profile is not None:
+    supplied = profile.resolve_credential()
+    if supplied:
+        api_key = supplied
+```
+
+Why this shape:
+
+- **No new `auth_type`**, no `PROVIDER_REGISTRY` entry, no new dispatch table.
+- **Precedent exists.** `:6302` shows the auxiliary path already dispatching on
+  `auth_type` and calling a resolver, so this is the established structure rather than a
+  new concept.
+- **It fixes all four symptoms at once**, because the credential lands in the channel every
+  path reads. Symptoms 1 and 4 disappear outright; 2 and 3 remain but stop mattering, since
+  a provider would no longer need bespoke header plumbing to work.
+- Plugins that need nothing keep working — the default returns `None`.
+
+For us it would replace both our per-request header injection *and* a `default_headers`
+property we added purely to reach auxiliary tasks. We would delete both.
 
 ---
+
+# Evidence: the four symptoms
 
 ## 1. `build_api_kwargs_extras` is never called for auxiliary tasks
 
@@ -198,16 +301,16 @@ authenticate a catalog request.
 
 ---
 
-## Common theme
+## Closing
 
-All four stem from provider identity being resolved against static tables
-(`PROVIDER_TO_MODELS_DEV`, `PROVIDER_REGISTRY` snapshots) or the models.dev catalog,
-rather than the runtime registry that `register_provider()` fills. The plugin system is
-well-designed and the documented `ProviderProfile` contract is genuinely sufficient for
-main chat — these are the seams where an out-of-tree provider becomes second-class.
+Symptoms 1 and 4 would disappear entirely under the proposed hook, because the credential
+would arrive in the channel those paths already read. Symptoms 2 and 3 would remain but
+stop mattering much: a provider would no longer need bespoke plumbing to function, so the
+`doctor` noise becomes cosmetic rather than a signal people chase. If you would rather fix
+them independently, symptom 3 is the cheapest — even a documentation correction would help,
+since the guide currently promises something the code does not do.
 
-Happy to supply a patch for any of these if that is useful. Item 1 has the most real
-impact; item 3 is the cheapest to fix, even if only in the docs.
+Happy to supply a patch for the hook or any individual symptom, whichever is more useful.
 
 ## Verified working, for balance
 
