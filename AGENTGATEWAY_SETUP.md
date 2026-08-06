@@ -410,6 +410,23 @@ Repeat for every task you use. Provider stays `agentgateway`; only the model var
 Auxiliary tasks differ enormously in what they need. Pointing all of them at one cheap
 model is better than leaving them on `auto`, but it is worth ten minutes to match them.
 
+#### Model classes used below
+
+Referred to by class rather than exact id, since your gateway exposes its own names and
+vendor version numbers move quickly. Treat the examples as illustrative of the *tier*.
+
+| Class | Roughly | Examples from major vendors |
+|---|---|---|
+| **Small/fast** | cheapest chat-capable tier; short outputs, high throughput | Gemini Flash-Lite · Claude Haiku · OpenAI `*-mini` · Llama 8B-class · Ministral / Mistral Small |
+| **Mid** | solid general model; good instruction-following without frontier cost | Gemini Flash · Claude Sonnet · OpenAI standard (non-mini) tier · Llama 70B-class · Mistral Large |
+| **Capable** | your best general model; multi-step and tool use | Claude Opus or Sonnet · Gemini Pro · OpenAI frontier tier · DeepSeek-V3-class |
+| **Multimodal** | accepts images, not only text | Gemini Flash / Pro · Claude Sonnet · OpenAI `4o`/`4.1`-class · Llama Vision variants |
+| **Long-context** | comfortably ≥200k tokens | Gemini (≈1M+) · Claude (≈200k) · OpenAI `4.1`-class (≈1M) · Llama 4-class |
+| **Reasoning — avoid here** | spends a hidden thinking budget before answering | OpenAI `o`-series · DeepSeek-R1 · Qwen "thinking" modes · Claude with extended thinking enabled |
+
+Most vendors' *Flash*/*Haiku*/*mini* tier is multimodal and long-context these days, so a
+single small/fast multimodal model often covers seven of the eleven tasks.
+
 **First, the cost argument for not using a reasoning model.** Same prompt, same gateway:
 
 | Model | completion tokens | reasoning chars | reply |
@@ -423,59 +440,89 @@ budget is consumed before the answer starts.
 
 | Task | What it does | Characteristics | Model to pick |
 |---|---|---|---|
-| `title_generation` | Names a session after the first exchange | Trivial, tiny output, cosmetic. Failure costs nothing | **Cheapest available.** Flash-class. Or disable it |
-| `web_extract` | Summarises fetched web pages | Very large input, small output. Throughput matters | **Cheap + large context.** Flash-class with the biggest window you have |
-| `compression` | Compacts a long conversation to stay inside the context window | **Largest input of all**, and the highest-stakes: a poor summary silently degrades everything after it. Fires when you are deepest into a session | **Mid-tier with a large context window.** The one place to spend a little. Do not use a tiny model, and do not leave it broken — failure can end a long session |
-| `vision` | Image and screenshot analysis | **Must be multimodal** — a text-only model fails outright | **A vision-capable model.** Flash-class multimodal is usually plenty |
-| `approval` | Uses the auxiliary LLM to assess risk and decide whether to approve an action | **Security-relevant judgement**, blocks the loop while it runs | **Mid-tier, low latency.** Do not put your weakest model on a risk decision |
-| `curator` | Background skill maintenance — spawns a forked agent that can pin, archive, consolidate and patch skills via `skill_manage` | **Genuinely agentic**: multi-step, tool-calling, makes writes | **Your capable model.** Flash-class is the wrong choice here; it is doing real work, not summarising |
-| `kanban_decomposer` | Breaks work into kanban items | Structured output, benefits from planning ability | **Mid-tier.** Reasoning helps if you use kanban seriously |
-| `triage_specifier` | Triage and classification for kanban | Short structured output; classification accuracy matters | **Mid-tier or cheap.** Flash-class is usually fine |
-| `skills_hub` | Skill selection, with tool-calling support | Short, but **needs reliable function calling** | **Cheap model with solid tool-calling.** Verify it calls tools properly |
-| `mcp` | MCP-related processing | Short | **Cheap.** Flash-class |
-| `profile_describer` | Generates profile descriptions | Short, cosmetic | **Cheap.** Flash-class |
+| `title_generation` | Names a session after the first exchange | Trivial, tiny output, cosmetic. Failure costs nothing | **Small/fast** — Gemini Flash-Lite, Claude Haiku, an OpenAI `*-mini`. Or disable it |
+| `web_extract` | Summarises fetched web pages | Very large input, small output. Throughput matters | **Small/fast + long-context** — Gemini Flash-Lite or Flash, Claude Haiku, OpenAI `4.1-mini` |
+| `compression` | Compacts a long conversation to stay inside the context window | **Largest input of all**, and the highest-stakes: a poor summary silently degrades everything after it. Fires when you are deepest into a session | **Mid + long-context** — Gemini Flash, Claude Sonnet, OpenAI standard tier. The one place to spend a little; a tiny model here degrades every later turn |
+| `vision` | Image and screenshot analysis | **Must be multimodal** — a text-only model fails outright | **Multimodal**, small/fast is plenty — Gemini Flash-Lite/Flash, Claude Haiku or Sonnet, OpenAI `4o`/`4.1`-class |
+| `approval` | Uses the auxiliary LLM to assess risk and decide whether to approve an action | **Security-relevant judgement**, blocks the loop while it runs | **Mid**, favouring latency — Gemini Flash, Claude Sonnet, OpenAI standard tier. Do not put your weakest model on a risk decision |
+| `curator` | Background skill maintenance — spawns a forked agent that can pin, archive, consolidate and patch skills via `skill_manage` | **Genuinely agentic**: multi-step, tool-calling, makes writes | **Capable** — Claude Sonnet or Opus, Gemini Pro, OpenAI frontier tier. Small/fast is the wrong choice; it is doing real work, not summarising. The one task where a reasoning model can earn its cost |
+| `kanban_decomposer` | Breaks work into kanban items | Structured output, benefits from planning ability | **Mid** — Gemini Flash, Claude Sonnet. Only worth more if you use kanban seriously |
+| `triage_specifier` | Triage and classification for kanban | Short structured output; classification accuracy matters | **Small/fast** — Gemini Flash-Lite, Claude Haiku. Step up to Mid if you see misclassification |
+| `skills_hub` | Skill selection, with tool-calling support | Short, but **needs reliable function calling** | **Small/fast with proven tool-calling** — Gemini Flash-Lite, Claude Haiku, an OpenAI `*-mini`. Verify it actually emits tool calls |
+| `mcp` | MCP-related processing | Short | **Small/fast** — any of the above |
+| `profile_describer` | Generates profile descriptions | Short, cosmetic | **Small/fast** — any of the above |
 
 Rules of thumb, if you would rather not think per task:
 
-- **Never a reasoning model** for anything in this table except `curator`.
-- **Largest context window** you have for `compression` and `web_extract`.
+- **Never a reasoning model** for anything here except `curator`.
+- **Longest context window** you have for `compression` and `web_extract`.
 - **Multimodal** for `vision`, or it fails rather than degrades.
-- **Capable model** for `curator`; it is an agent, not a summariser.
+- **Capable** for `curator`; it is an agent, not a summariser.
 - **Do not economise** on `compression` and `approval` — one protects your session, the
   other makes security decisions.
+- If you want one model for everything, pick a **small/fast multimodal long-context** one
+  (a Flash-Lite / Haiku / `*-mini` tier) and override only `curator`, `compression` and
+  `approval`. That is three lines of config for most of the benefit.
 
 ### A pragmatic starting point
 
+Model ids must be whatever **your gateway** actually serves — concrete, never wildcards.
+Check with `scripts/verify_provider.py`. Below, `<small>`, `<mid>` and `<capable>` stand for
+one id from each class above.
+
 ```yaml
 auxiliary:
-  # cheap and fast — cosmetic or short-output work
-  title_generation:   { provider: agentgateway, model: gemini/gemini-flash-lite-latest }
-  profile_describer:  { provider: agentgateway, model: gemini/gemini-flash-lite-latest }
-  mcp:                { provider: agentgateway, model: gemini/gemini-flash-lite-latest }
-  triage_specifier:   { provider: agentgateway, model: gemini/gemini-flash-lite-latest }
-  skills_hub:         { provider: agentgateway, model: gemini/gemini-flash-lite-latest }
-  web_extract:        { provider: agentgateway, model: gemini/gemini-flash-lite-latest }
-  vision:             { provider: agentgateway, model: gemini/gemini-flash-lite-latest }
+  # small/fast — cosmetic, classification, or short-output work
+  title_generation:   { provider: agentgateway, model: <small> }
+  profile_describer:  { provider: agentgateway, model: <small> }
+  mcp:                { provider: agentgateway, model: <small> }
+  triage_specifier:   { provider: agentgateway, model: <small> }
+  skills_hub:         { provider: agentgateway, model: <small> }
+  web_extract:        { provider: agentgateway, model: <small> }   # prefer long-context
+  vision:             { provider: agentgateway, model: <small> }   # MUST be multimodal
 
   # worth a better model
-  compression:        { provider: agentgateway, model: gemini/gemini-flash-latest }
-  approval:           { provider: agentgateway, model: gemini/gemini-flash-latest }
-  kanban_decomposer:  { provider: agentgateway, model: gemini/gemini-flash-latest }
+  compression:        { provider: agentgateway, model: <mid> }     # prefer long-context
+  approval:           { provider: agentgateway, model: <mid> }
+  kanban_decomposer:  { provider: agentgateway, model: <mid> }
 
-  # agentic — use your capable model
-  curator:            { provider: agentgateway, model: <your-capable-model> }
+  # agentic — needs real capability
+  curator:            { provider: agentgateway, model: <capable> }
 ```
 
-Substitute model ids your gateway actually serves — check with
-`scripts/verify_provider.py`, and remember the ids must be concrete, not wildcards.
+Worked example, for a gateway fronting Google models with a prefix-routing `gemini/*` route:
 
-Or set them from the shell:
+```yaml
+auxiliary:
+  title_generation:   { provider: agentgateway, model: gemini/gemini-flash-lite-latest }
+  compression:        { provider: agentgateway, model: gemini/gemini-flash-latest }
+  curator:            { provider: agentgateway, model: gemini/gemini-pro-latest }
+```
+
+The same shape with other vendors behind the gateway — substitute your route prefix:
+
+| Class | Google | Anthropic | OpenAI |
+|---|---|---|---|
+| `<small>` | `gemini-flash-lite` | `claude-haiku` | `*-mini` tier |
+| `<mid>` | `gemini-flash` | `claude-sonnet` | standard tier |
+| `<capable>` | `gemini-pro` | `claude-opus` / `claude-sonnet` | frontier tier |
+
+Set them from the shell if you prefer:
 
 ```bash
-for t in title_generation web_extract vision mcp profile_describer; do
+SMALL=<your-small-model>
+for t in title_generation profile_describer mcp triage_specifier skills_hub web_extract vision; do
   hermes config set auxiliary.$t.provider agentgateway
-  hermes config set auxiliary.$t.model gemini/gemini-flash-lite-latest
+  hermes config set auxiliary.$t.model "$SMALL"
 done
+```
+
+Then override the three that matter:
+
+```bash
+hermes config set auxiliary.compression.model <your-mid-model>
+hermes config set auxiliary.approval.model    <your-mid-model>
+hermes config set auxiliary.curator.model     <your-capable-model>
 ```
 
 ### Verifying an auxiliary task actually works
