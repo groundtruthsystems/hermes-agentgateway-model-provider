@@ -7,13 +7,17 @@ signature you'll see, because most of them look like something else.
 Start with the [README](./README.md) for what the plugin does. This document covers
 installation, gateway configuration, verification, and the failure modes.
 
-**Read this first:** two things account for most lost time.
+**Read this first:** three things account for most lost time.
 
 1. **`AGENTGATEWAY_BASE_URL` almost certainly needs to end in `/v1`.** A gateway can
    answer on both `/chat/completions` and `/v1/chat/completions` while routing them
    *differently* — silently mis-handling some providers on the bare path. See
    [The `/v1` trap](#the-v1-trap).
-2. **`hermes doctor` cannot validate this provider.** It reports two misleading lines on
+2. **You must configure auxiliary tasks explicitly.** Eleven of them default to
+   `provider: auto`, which routes through a path where this plugin's credential hook is
+   never called. This is required configuration, not tuning. See
+   [Part 5](#part-5--auxiliary-tasks-required-configuration).
+3. **`hermes doctor` cannot validate this provider.** It reports two misleading lines on
    a perfect install. Use `scripts/verify_provider.py` instead. See
    [Ignore hermes doctor](#ignore-hermes-doctor).
 
@@ -354,42 +358,148 @@ Distinguishing our traffic from noise:
 
 ---
 
-## Part 5 — Auxiliary tasks
+## Part 5 — Auxiliary tasks (required configuration)
 
-Nine auxiliary tasks default to `provider: auto`, meaning they route to your **main**
-model. Making this provider your main model therefore points all of them here:
+> **If this provider is your main model, you must configure auxiliary tasks explicitly.**
+> Leaving them on the default `provider: auto` is not merely suboptimal — it routes them
+> through a code path where this plugin's per-request credential hook is never called.
 
-`vision` · `web_extract` · **`compression`** · `title_generation` · `curator` ·
-`background_review` · `approval` · `triage_specifier` · `kanban_decomposer` ·
-`profile_describer`
+### Why `auto` is not enough
 
-Hermes never calls this plugin's per-request hook for these (measured: zero invocations).
-They read `default_headers`, which this plugin exposes as a property resolving the current
-token — so **they work**, but via a weaker mechanism that refreshes per client
-construction rather than per request.
+Eleven auxiliary tasks ship with `provider: auto`, which resolves to *your main model*. That
+sounds like what you want, and for a bundled provider it is. But Hermes passes the literal
+string `"auto"` into its request-kwargs builder rather than the concrete backend it chose,
+so `get_provider_profile("auto")` misses and `build_api_kwargs_extras` is skipped. Measured:
 
-If you see `⚠ Auxiliary <task> failed: HTTP 403: authorization failed`, you are running a
-plugin version predating that fix. Either upgrade, or route the task elsewhere:
+| `auxiliary.<task>.provider` | `build_api_kwargs_extras` invocations |
+|---|---|
+| `auto` (default) | **0** |
+| an explicit provider name | **1** |
+
+This plugin ships a fallback for that case — `default_headers` is a property resolving the
+current token, and Hermes *does* read it when constructing a client. But it is materially
+weaker, and the reason matters:
+
+> Hermes' auxiliary client cache (`_CLIENT_CACHE_MAX_SIZE = 64`) has **no time-based
+> expiry** — only FIFO eviction under size pressure. A cached client therefore keeps the
+> headers it was built with for the **life of the process**, not the life of the token. In a
+> short-lived process (`hermes chat -q`) that is invisible. In a long-running gateway the
+> token expires and every auxiliary call fails from then on.
+
+Setting an explicit provider restores the per-request path: a fresh token on every call, no
+staleness window at all. That is why this is required configuration rather than a
+preference.
+
+Related: the same helper Hermes uses to refresh credentials on a cached client after an
+auth error (`_auth_refresh_provider_for_route`) infers the provider from a hardcoded host
+list, so an out-of-tree provider is excluded from that recovery path too.
+
+### The minimum configuration
 
 ```yaml
 auxiliary:
-  compression:
-    provider: some-other-provider
-    model: some-cheap-model
+  title_generation:
+    provider: agentgateway          # explicit — never leave this as "auto"
+    model: gemini/gemini-flash-lite-latest
 ```
 
-**`compression` matters most.** It fires when a session's context fills; failure can break
-a long session rather than merely degrade it. `title_generation` is cosmetic and can be
-switched off:
+Repeat for every task you use. Provider stays `agentgateway`; only the model varies.
+
+### Choose the model per task
+
+Auxiliary tasks differ enormously in what they need. Pointing all of them at one cheap
+model is better than leaving them on `auto`, but it is worth ten minutes to match them.
+
+**First, the cost argument for not using a reasoning model.** Same prompt, same gateway:
+
+| Model | completion tokens | reasoning chars | reply |
+|---|---|---|---|
+| a Qwen3-class reasoning model | **102** | 369 | `OK` |
+| a Flash-Lite class model | **1** | 0 | `OK` |
+
+Roughly 100× for identical output. Auxiliary tasks fire constantly, so a reasoning model
+here is pure waste — and on a small `max_tokens` it returns **empty content** because the
+budget is consumed before the answer starts.
+
+| Task | What it does | Characteristics | Model to pick |
+|---|---|---|---|
+| `title_generation` | Names a session after the first exchange | Trivial, tiny output, cosmetic. Failure costs nothing | **Cheapest available.** Flash-class. Or disable it |
+| `web_extract` | Summarises fetched web pages | Very large input, small output. Throughput matters | **Cheap + large context.** Flash-class with the biggest window you have |
+| `compression` | Compacts a long conversation to stay inside the context window | **Largest input of all**, and the highest-stakes: a poor summary silently degrades everything after it. Fires when you are deepest into a session | **Mid-tier with a large context window.** The one place to spend a little. Do not use a tiny model, and do not leave it broken — failure can end a long session |
+| `vision` | Image and screenshot analysis | **Must be multimodal** — a text-only model fails outright | **A vision-capable model.** Flash-class multimodal is usually plenty |
+| `approval` | Uses the auxiliary LLM to assess risk and decide whether to approve an action | **Security-relevant judgement**, blocks the loop while it runs | **Mid-tier, low latency.** Do not put your weakest model on a risk decision |
+| `curator` | Background skill maintenance — spawns a forked agent that can pin, archive, consolidate and patch skills via `skill_manage` | **Genuinely agentic**: multi-step, tool-calling, makes writes | **Your capable model.** Flash-class is the wrong choice here; it is doing real work, not summarising |
+| `kanban_decomposer` | Breaks work into kanban items | Structured output, benefits from planning ability | **Mid-tier.** Reasoning helps if you use kanban seriously |
+| `triage_specifier` | Triage and classification for kanban | Short structured output; classification accuracy matters | **Mid-tier or cheap.** Flash-class is usually fine |
+| `skills_hub` | Skill selection, with tool-calling support | Short, but **needs reliable function calling** | **Cheap model with solid tool-calling.** Verify it calls tools properly |
+| `mcp` | MCP-related processing | Short | **Cheap.** Flash-class |
+| `profile_describer` | Generates profile descriptions | Short, cosmetic | **Cheap.** Flash-class |
+
+Rules of thumb, if you would rather not think per task:
+
+- **Never a reasoning model** for anything in this table except `curator`.
+- **Largest context window** you have for `compression` and `web_extract`.
+- **Multimodal** for `vision`, or it fails rather than degrades.
+- **Capable model** for `curator`; it is an agent, not a summariser.
+- **Do not economise** on `compression` and `approval` — one protects your session, the
+  other makes security decisions.
+
+### A pragmatic starting point
+
+```yaml
+auxiliary:
+  # cheap and fast — cosmetic or short-output work
+  title_generation:   { provider: agentgateway, model: gemini/gemini-flash-lite-latest }
+  profile_describer:  { provider: agentgateway, model: gemini/gemini-flash-lite-latest }
+  mcp:                { provider: agentgateway, model: gemini/gemini-flash-lite-latest }
+  triage_specifier:   { provider: agentgateway, model: gemini/gemini-flash-lite-latest }
+  skills_hub:         { provider: agentgateway, model: gemini/gemini-flash-lite-latest }
+  web_extract:        { provider: agentgateway, model: gemini/gemini-flash-lite-latest }
+  vision:             { provider: agentgateway, model: gemini/gemini-flash-lite-latest }
+
+  # worth a better model
+  compression:        { provider: agentgateway, model: gemini/gemini-flash-latest }
+  approval:           { provider: agentgateway, model: gemini/gemini-flash-latest }
+  kanban_decomposer:  { provider: agentgateway, model: gemini/gemini-flash-latest }
+
+  # agentic — use your capable model
+  curator:            { provider: agentgateway, model: <your-capable-model> }
+```
+
+Substitute model ids your gateway actually serves — check with
+`scripts/verify_provider.py`, and remember the ids must be concrete, not wildcards.
+
+Or set them from the shell:
 
 ```bash
-hermes config set auxiliary.title_generation.enabled false
+for t in title_generation web_extract vision mcp profile_describer; do
+  hermes config set auxiliary.$t.provider agentgateway
+  hermes config set auxiliary.$t.model gemini/gemini-flash-lite-latest
+done
 ```
 
-`trajectory_compressor.py` constructs its client directly and consults no provider
-profile, so nothing plugin-side can cover it.
+### Verifying an auxiliary task actually works
 
----
+`hermes chat -q` does **not** trigger auxiliary tasks, so a clean run proves nothing. Drive
+one directly:
+
+```bash
+cd ~/.hermes/hermes-agent && venv/bin/python -c "
+from dotenv import load_dotenv; import os
+load_dotenv(os.path.expanduser('~/.hermes/.env'), override=True)
+from agent.title_generator import generate_title
+print(generate_title(user_message='ping', assistant_response='pong', timeout=120))
+"
+```
+
+A returned title means the credential reached the auxiliary path. `HTTP 403` or
+`401` means it did not — check that the task has an explicit `provider`.
+
+### Tasks you cannot fix from configuration
+
+`trajectory_compressor.py` builds its own client and consults no provider profile, so
+neither an explicit provider nor `default_headers` reaches it. It is a standalone utility
+rather than part of the live agent loop, so this is unlikely to affect you.
 
 ## Troubleshooting index
 
@@ -407,6 +517,9 @@ profile, so nothing plugin-side can cover it.
 | Model picker shows only `*/\*` entries | plugin version predating wildcard filtering; set `AGENTGATEWAY_MODELS` |
 | Empty `content`, `finish_reason: length` | reasoning model; raise `max_tokens` |
 | Token works by hand, fails in Hermes | compare the **path** — bare vs `/v1` |
+| `⚠ Auxiliary <task> failed: HTTP 403` | that task is on `provider: auto`; set it explicitly ([Part 5](#part-5--auxiliary-tasks-required-configuration)) |
+| Auxiliary tasks work at first, then fail | cached auxiliary client froze an expired token — set an explicit provider |
+| Auxiliary reply empty, tokens consumed | a reasoning model on a side task; use a Flash-class model |
 
 ### Rotating a leaked secret
 

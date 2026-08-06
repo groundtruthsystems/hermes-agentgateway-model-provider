@@ -273,15 +273,17 @@ Two consequences worth knowing:
 
 Stated plainly, because each one can surprise you in production.
 
-- **Auxiliary tasks authenticate through a weaker mechanism.** Hermes never calls this
-  plugin's per-request hook for auxiliary tasks (title generation, context compression,
-  vision, web extraction and others) — measured: zero invocations. They read
-  `default_headers` instead, so this plugin exposes that as a property resolving the
-  current token, which makes them work. The caveat is that it resolves per
-  *client construction* rather than per request, so a long-lived auxiliary client could
-  hold a token until it expires. Main chat is unaffected and keeps the per-request
-  guarantee. `trajectory_compressor.py` builds its client directly and consults no
-  provider profile at all, so nothing plugin-side can cover that one.
+- **Auxiliary tasks need explicit configuration.** With the default `provider: auto`,
+  Hermes never calls this plugin's per-request hook for auxiliary tasks — measured: zero
+  invocations. They read `default_headers` instead, which this plugin exposes as a property
+  resolving the current token, so they work in short-lived processes. But Hermes' auxiliary
+  client cache has **no time-based expiry**, so a cached client keeps its headers for the
+  life of the *process*, not the life of the token — in a long-running gateway, auxiliary
+  calls fail once the token expires. **Setting `auxiliary.<task>.provider` explicitly
+  restores the per-request path and removes the window entirely.** See
+  [AGENTGATEWAY_SETUP.md Part 5](./AGENTGATEWAY_SETUP.md#part-5--auxiliary-tasks-required-configuration)
+  for per-task model recommendations. `trajectory_compressor.py` builds its client directly
+  and consults no provider profile, so nothing plugin-side reaches it.
 - **No recovery from an unexpected `401`.** The hook runs while a request is being
   built and never sees the response, so the plugin cannot re-authenticate and retry.
   Instead it *prevents* expiry-driven `401`s with the refresh buffer. A `401` you do see
