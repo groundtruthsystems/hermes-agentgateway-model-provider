@@ -306,3 +306,47 @@ class TestExtraHeaders:
         )
         with pytest.raises(TypeError):
             cfg.extra_headers["x-org"] = "3"  # type: ignore[index]
+
+
+class TestModelList:
+    """AGENTGATEWAY_MODELS — concrete model ids for wildcard-routing gateways.
+
+    A gateway that routes by prefix advertises ids like `bedrock/*`, which are not
+    callable. This lets an operator publish what their gateway actually serves.
+    """
+
+    def test_defaults_to_empty(self) -> None:
+        assert OAuthProviderConfig.from_env(env()).models == ()
+
+    def test_parses_a_comma_separated_list(self) -> None:
+        cfg = OAuthProviderConfig.from_env(
+            env(AGENTGATEWAY_MODELS="custom/biglambda,gemini/gemini-flash-lite-latest")
+        )
+        assert cfg.models == ("custom/biglambda", "gemini/gemini-flash-lite-latest")
+
+    def test_strips_whitespace_around_entries(self) -> None:
+        cfg = OAuthProviderConfig.from_env(
+            env(AGENTGATEWAY_MODELS="  custom/a ,  custom/b  ")
+        )
+        assert cfg.models == ("custom/a", "custom/b")
+
+    def test_ignores_empty_entries_from_trailing_commas(self) -> None:
+        cfg = OAuthProviderConfig.from_env(
+            env(AGENTGATEWAY_MODELS="custom/a,,custom/b,")
+        )
+        assert cfg.models == ("custom/a", "custom/b")
+
+    def test_preserves_order_and_drops_duplicates(self) -> None:
+        """First entry wins — it tends to be the one an operator reaches for."""
+        cfg = OAuthProviderConfig.from_env(
+            env(AGENTGATEWAY_MODELS="custom/b,custom/a,custom/b")
+        )
+        assert cfg.models == ("custom/b", "custom/a")
+
+    @pytest.mark.parametrize("blank", ["", "   ", ",", " , "])
+    def test_blank_values_yield_no_models(self, blank: str) -> None:
+        assert OAuthProviderConfig.from_env(env(AGENTGATEWAY_MODELS=blank)).models == ()
+
+    def test_a_single_model_works(self) -> None:
+        cfg = OAuthProviderConfig.from_env(env(AGENTGATEWAY_MODELS="custom/only"))
+        assert cfg.models == ("custom/only",)

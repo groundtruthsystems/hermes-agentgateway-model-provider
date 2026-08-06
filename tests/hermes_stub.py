@@ -40,6 +40,7 @@ class ProviderProfile:
     base_url: str = ""
     models_url: str = ""
     auth_type: str = "api_key"
+    supports_health_check: bool = True
     fallback_models: tuple[str, ...] = ()
     default_headers: dict[str, str] = field(default_factory=dict)
     fixed_temperature: Any = None

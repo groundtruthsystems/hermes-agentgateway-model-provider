@@ -15,6 +15,7 @@ class ProviderProfile:
     base_url: str
     models_url: str
     auth_type: str
+    supports_health_check: bool
     fallback_models: tuple[str, ...]
     default_headers: dict[str, str]
     fixed_temperature: Any
