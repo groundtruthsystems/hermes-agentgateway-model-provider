@@ -39,6 +39,22 @@ centrally in `hermes_cli/auth.py`, so a missed profile lookup costs them only a 
 projection that auxiliary calls typically do not use. Only a provider that puts *required*
 state in the hook notices.
 
+### Scope, and a config-level workaround
+
+The bug affects **`provider: auto` only**. Setting `auxiliary.<task>.provider` to a
+concrete name passes that name through, the lookup hits, and the hook fires — verified by
+the same spy:
+
+| `auxiliary.title_generation.provider` | lookups | `build_api_kwargs_extras` invocations |
+|---|---|---|
+| `auto` (default) | `agentgateway` hit ×2, **`auto` MISS** | **0** |
+| `agentgateway` (explicit) | `agentgateway` hit ×3 | **1** |
+
+So affected users can work around it per task. That is worth knowing, but it is a poor
+default: `auto` is the shipped value for all ten auxiliary tasks, and its documented
+behaviour — route side tasks to the user's main model — is the behaviour most people want.
+They should not have to pin ten providers by hand to make a provider's request hook run.
+
 ### Fix
 
 Resolve the effective provider before building kwargs, at the three
