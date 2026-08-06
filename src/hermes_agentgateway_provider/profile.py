@@ -357,6 +357,15 @@ def build_profile(
         # wizard. The trailing *_BASE_URL entry is the documented user override.
         env_vars=(ENV_CLIENT_SECRET, ENV_BASE_URL),
         base_url=base_url,
+        # Opt out of doctor's /models probe. That probe authenticates with the
+        # resolved api_key — which for this provider is the OAuth *client secret*,
+        # not a token — so it reports "invalid API key" on a perfectly good install
+        # whenever the gateway requires a valid JWT on /models. It also proves
+        # nothing when it passes, since that only means the gateway allows
+        # unauthenticated access to that path. Doctor then shows
+        # "✓ (key configured)", which is the honest claim. Same rationale as the
+        # bundled xiaomi provider. Real verification: scripts/verify_provider.py.
+        supports_health_check=False,
         # Best effort only: at registration time $HERMES_HOME/.env may not be
         # loaded yet, so this can be empty. fetch_models() reads the configured
         # list lazily and is the reliable path.

@@ -53,7 +53,7 @@ PR.
 
 ---
 
-# Three further findings, lower priority
+# Two further findings, lower priority
 
 Independent of the above, and each affecting any out-of-tree provider. Symptom 1 below is
 the bug described above, kept for its detailed trace.
@@ -210,42 +210,19 @@ The second is cheap and would have saved us a day.
 
 ---
 
-## 4. `hermes doctor` connectivity probe bypasses `fetch_models`
-
-**Impact: low — false negative only.**
-
-Doctor probes `<base_url>/models` itself with the resolved `api_key`
-(`hermes_cli/doctor.py:~2300-2325`) and never calls `ProviderProfile.fetch_models`. For a
-provider whose declared credential is not a bearer token — e.g. an OAuth *client secret*
-exchanged for a short-lived access token — the probe sends the wrong credential and the
-endpoint rejects it:
-
-```
-✗ agentgateway (OAuth) (invalid API key)
-  → Check AGENTGATEWAY_CLIENT_SECRET in .env
-```
-
-The credential is correct; the probe is asking the wrong question. Reproduced by sending
-the raw client secret as a bearer by hand and observing the identical rejection.
-
-### Suggested fix
-
-Prefer `profile.fetch_models(...)` when the profile overrides it, falling back to the
-direct probe otherwise. The override exists precisely so a provider can describe how to
-authenticate a catalog request.
-
----
-
 ## Closing
 
-Symptoms 1 and 4 would disappear entirely under the proposed hook, because the credential
-would arrive in the channel those paths already read. Symptoms 2 and 3 would remain but
-stop mattering much: a provider would no longer need bespoke plumbing to function, so the
-`doctor` noise becomes cosmetic rather than a signal people chase. If you would rather fix
-them independently, symptom 3 is the cheapest — even a documentation correction would help,
-since the guide currently promises something the code does not do.
+The main issue is a one-line resolution bug with a precedent already fixed in #20832; I am
+happy to open that PR. Of the two secondary findings, the entry-point one is the cheapest
+to close — even a documentation correction would help, since the developer guide currently
+promises something the code does not do.
 
-Happy to supply a patch for the hook or any individual symptom, whichever is more useful.
+One note on what is *not* here: doctor's `/models` connectivity probe also misreports a
+provider whose credential is not a bearer key, but `supports_health_check=False` is a
+perfectly good sanctioned opt-out (thank you — the bundled `xiaomi` provider showed the
+way), so there is nothing to fix. Mentioning it only in case preferring
+`profile.fetch_models()` when overridden would be worth it, so such providers could get a
+real health check rather than an opt-out.
 
 ## Verified working, for balance
 
@@ -260,3 +237,5 @@ contract, against a live OAuth-protected gateway:
   misconfigured plugin logs a warning instead of breaking the host
 - `list_authenticated_providers` enumerating a registered profile correctly, regardless
   of which provider is currently selected
+- `supports_health_check=False` cleanly opting a provider out of doctor's `/models` probe,
+  which the bundled `xiaomi` provider documents by example

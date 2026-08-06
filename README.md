@@ -210,12 +210,13 @@ You may also see `model.default '<vendor>/<model>' uses a vendor/model slug but 
 is 'agentgateway'`. That heuristic assumes slashes imply an aggregator like OpenRouter.
 Prefixed ids are exactly right here.
 
-**2. API connectivity may show `✗ … (invalid API key)`** — this depends on your gateway.
-Doctor probes `<base_url>/models` itself with the resolved `api_key`, which for this
-provider is the OAuth *client secret* rather than a token, and it never calls the
-provider's `fetch_models`. If your gateway requires a valid JWT on `/models`, it returns
-`401` and doctor reports failure even on a perfect install. If your gateway allows
-unauthenticated or static-token access to `/models`, doctor passes.
+**2. API connectivity shows `✓ … (key configured)`, not a real connectivity result.**
+This provider sets `supports_health_check=False`, so doctor skips its `/models` probe.
+That probe authenticates with the resolved `api_key` — the OAuth *client secret*, not a
+token — so it reported `invalid API key` on a perfectly good install whenever the gateway
+required a valid JWT on `/models`, and proved nothing when it passed. `(key configured)`
+is the honest claim: a credential is present, connectivity untested. Use
+`scripts/verify_provider.py` for the real check.
 
 ## How it works
 
@@ -290,11 +291,12 @@ Stated plainly, because each one can surprise you in production.
   unauthenticated. Hermes applies those overrides after this plugin contributes its
   header, and does not pass them to the plugin, so this cannot be detected for you.
   Do not set them for this provider.
-- **`hermes doctor` misreports this provider.** It always flags `model.provider` as
-  unrecognised (it validates against the models.dev catalog, where an out-of-tree provider
-  cannot appear), and its connectivity probe uses the raw client secret rather than an
-  exchanged token — so it fails whenever the gateway requires a valid JWT on `/models`.
-  Both are upstream limitations, not misconfiguration. Use `scripts/verify_provider.py`.
+- **`hermes doctor` always flags `model.provider` as unrecognised.** It validates against
+  the external models.dev catalog, where an out-of-tree provider cannot appear — while
+  listing the provider among the "known" ones it just rejected. Cosmetic; runtime routing
+  is unaffected. Its connectivity probe is opted out of via `supports_health_check=False`,
+  so it reports `(key configured)` rather than a misleading failure. Use
+  `scripts/verify_provider.py` for real verification.
 - **The token cache is per process.** N Hermes processes means N token exchanges per
   lifetime. Worth mentioning to whoever sizes your IdP's rate limits.
 - **No OAuth `scope` or `audience` parameter.** If your IdP requires either, this

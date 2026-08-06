@@ -13,7 +13,7 @@ installation, gateway configuration, verification, and the failure modes.
    answer on both `/chat/completions` and `/v1/chat/completions` while routing them
    *differently* — silently mis-handling some providers on the bare path. See
    [The `/v1` trap](#the-v1-trap).
-2. **`hermes doctor` cannot validate this provider.** It reports up to three failures on
+2. **`hermes doctor` cannot validate this provider.** It reports two misleading lines on
    a perfect install. Use `scripts/verify_provider.py` instead. See
    [Ignore hermes doctor](#ignore-hermes-doctor).
 
@@ -325,14 +325,14 @@ thinking upstream if supported. Hermes' token accounting doesn't know about
 
 ## Part 4 — Ignore `hermes doctor`
 
-`doctor` reports up to three failures on a correct install. All are upstream
+`doctor` reports two misleading lines on a correct install. Both are upstream
 limitations — see [`docs/upstream-issue-out-of-tree-providers.md`](./docs/upstream-issue-out-of-tree-providers.md).
 
 | Doctor says | Reality |
 |---|---|
 | `✗ model.provider 'agentgateway' is not a recognised provider (known: agentgateway, …)` | Validates against the external models.dev catalog, where an out-of-tree provider cannot appear. Note it lists the provider as known while rejecting it. Cosmetic. |
 | `⚠ model.default '<a>/<b>' uses a vendor/model slug…` | Heuristic assuming `/` means an aggregator. Prefix-routing gateways legitimately use prefixed ids. |
-| `✗ agentgateway (OAuth) (invalid API key)` | Probes `/models` with the resolved `api_key` — which for this provider is the OAuth *client secret*, not a token. **Conditional:** disappears if your gateway allows unauthenticated or static-token access to `/models`. |
+| `✓ agentgateway (OAuth) (key configured)` | Not a connectivity result. The provider sets `supports_health_check=False` so doctor skips its `/models` probe, which would otherwise authenticate with the client secret and report a false `invalid API key`. Credential present, connectivity untested. |
 
 Use instead:
 
